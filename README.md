@@ -201,7 +201,7 @@ ShellRunner.exec("am stack remove $id")                        // 摘掉后台�
 
 - **落盘日志 `diag.log`**（`system/Diag.kt`）：这台机器把 logcat 的 main 缓冲区抽干了，读不到任何应用日志，所以关键事件自己写到 `Android/data/com.miniworld/files/diag.log`；1.12 起只记「失败 + 每 5 分钟一条心跳」。
 - **`resize` 按需复查**（`FreeformController.kt:275`，`verify` 参数）：只看退出码会被 ROM 骗过去，所以要回读 `dumpsys` 的矩形比对（容差 24 px）。但这次回读本身又是一份约 108 KB 的 `dumpsys`，所以只有「结论要参与决策」的调用方才复查；纯摆位的调用方传 `verify = false`，交给下一拍统一判定。
-- **主页「自检 ▸」**（`system/SelfCheck.kt` + `system/Metrics.kt`）：默认收起，点开在后台线程跑几条只读命令，出一屏 9 行短句——Shizuku / shell 用户 / 挂机用户（分身时标「小米手机分身」）/ 保活白名单 / 后台运行 / 待机桶 / 冻结器 · 自由窗口 / 每拍 `dumpsys` 的大小与耗时 / 校正次数；标题带采集时刻，点启动或关闭后自动重采（否则会显示启动前的旧值，看着像"没生效"）。排障不必再连电脑读 `diag.log`。`dumpsys` 那条原始输出带 `time=+77d15h47m41s188ms ago` 这类超长尾巴，会折行把后面几行顶出屏幕，所以先翻译成短值再显示。
+- **主页「自检 ▸」**（`system/SelfCheck.kt` + `system/Metrics.kt`）：默认收起，点开在后台线程跑几条只读命令，出一屏 9 行短句——Shizuku / shell 用户 / 挂机用户（分身时标「小米手机分身」）/ 保活白名单 / 后台运行 / 待机桶 / 冻结器 · 自由窗口 / 每拍 `dumpsys` 的大小、命令耗时与**解析耗时** / 校正次数；标题带采集时刻，点启动或关闭后自动重采（否则会显示启动前的旧值，看着像"没生效"）。排障不必再连电脑读 `diag.log`。`dumpsys` 那条原始输出带 `time=+77d15h47m41s188ms ago` 这类超长尾巴，会折行把后面几行顶出屏幕，所以先翻译成短值再显示。
 - **分身场景下组件串要连用户号一起存**（`WorkbenchController.ensureUser`）：`FreeformController` 是按组件串尾部的 `@999` 推 `--user` 的，推不出来**默认 0**。凡是从任务列表重建出来的启动目标都要补齐后缀，否则会安静地去操作主系统那一份，日志还写「重开成功」。
 - **「任务不见了」要连续多拍才成立**（`window/SettlePolicy.kt`）：单拍读不到只当抖动、整拍跳过；连续 3 拍才判掉线，然后界面、通知、日志三处提示，并自动重开（最多 2 次、间隔 ≥10 秒、先 `force-stop` 再等 1.5 秒冷启动）。前景既不是桌面也不是自己时**不抢画面**——用户正在看别的 App，抢回来只会打断他。
 - **保活命令合并成一条**（`system/KeepAlive.kt` 的 `applyBatch`）：5 条命令用 `;` 拼成一条 `sh` 脚本，每条挂 `|| echo __FAIL__:key`，靠标记还原每一步的成败——语义不变，但从 5 个 `sh` 进程变成 1 个。
@@ -216,7 +216,7 @@ ShellRunner.exec("am stack remove $id")                        // 摘掉后台�
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Windows 上仓库自带 `tools/build-apk.bat` 与 `tools/setup-build-env.ps1`。单测共 **29 个用例 / 4 个纯 JVM 测试文件**（`AppTargetsTest`、`LayoutEngineTest`、`TickPolicyTest`、`TaskInspectorTest`），不需要设备。
+Windows 上仓库自带 `tools/build-apk.bat` 与 `tools/setup-build-env.ps1`。单测共 **98 个用例 / 11 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
 
 跑起来需要三步：
 
@@ -304,9 +304,10 @@ app/src/main/java/com/miniworld/
 └── window/
     ├── WorkbenchController.kt      # 编排器 + 看门狗（本项目的心脏）
     ├── LayoutEngine.kt             # 纯函数布局
-    └── TickPolicy.kt               # 纯函数节拍策略
+    ├── TickPolicy.kt               # 纯函数节拍策略
+    └── ReconcilePolicy.kt          # 纯函数：该不该校正 / 该不该抢前台（看门狗三条判据）
 
-app/src/test/…                      # 76 个 JVM 单测（含真机 dump 夹具）
+app/src/test/…                      # 98 个 JVM 单测（含真机 dump 夹具）
 docs/                               # 项目文档 / 开发文档 / 版本记录 / 真机验证清单
 snapshots/                          # 本地快照（含 APK）——**gitignore，不随仓库发布**
 tools/                              # 构建、探测、验证、发布脚本——**gitignore，不随仓库发布**
