@@ -30,7 +30,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.OneStep">
+        android:theme="@style/Theme.Miniworld">
 
         <activity
             android:name=".MainActivity"
