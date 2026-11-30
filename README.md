@@ -216,7 +216,7 @@ ShellRunner.exec("am stack remove $id")                        // 摘掉后台�
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Windows 上仓库自带 `tools/build-apk.bat` 与 `tools/setup-build-env.ps1`。单测共 **98 个用例 / 11 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
+Windows 上本机 `tools/` 里有 `build-apk.bat` 与 `setup-build-env.ps1` 可一键跑完上面两步 —— 但 **`tools/` 不在仓库里**（见 §11），clone 下来需要自己写或按上面的命令手敲。单测共 **98 个用例 / 11 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
 
 跑起来需要三步：
 
@@ -347,6 +347,17 @@ tools/                              # 构建、探测、验证、发布脚本—
 | 1.2 | 提效（少跑命令、少读文本）+ 掉线自愈 | `snapshots/1.2-提效与掉线自愈` |
 | 1.3 | 空闲档降到 5 秒 + 真机解析夹具 | `snapshots/1.3-空闲降频与解析夹具` |
 | 1.4 | 倒置熄屏：扣下手机即熄屏，挂机不停 | `snapshots/1.4-倒置熄屏` |
+
+### 安装与签名（换机器时容易踩）
+
+发出去的 APK 是 **debug 签名**的（`release` 构建类型没有配 `signingConfig`）。debug 密钥在 `%USERPROFILE%\.android\debug.keystore`，**每台电脑各自生成、互不相同**，由此产生两种完全不同的结果：
+
+| 情况 | 结果 |
+|---|---|
+| 同一台电脑重新编译后装 | 签名一致，`adb install -r` 直接覆盖 —— 权限、场景存档、`diag.log` 全部保留 |
+| 换一台电脑（或删过 `.android` 目录）编译后装 | 签名不同，覆盖安装被系统拒绝（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。必须先卸载再装：场景、倒置熄屏开关、Shizuku 授权、悬浮窗、通知权限都要重设一遍 |
+
+所以换机后要装包，先确认是不是同一台机器构建的；不是就按「卸载重装 + 重设」来安排，别指望覆盖。
 
 ## 12. 免责声明
 
