@@ -16,10 +16,25 @@ object Metrics {
 
     data class Sample(val bytes: Int, val millis: Long)
 
+    /**
+     * 一次解析的耗时（微秒）。
+     *
+     * 为什么要单独记：`Sample` 只量了"经 Shizuku 起 sh 跑 dumpsys 再收文本"这一段，
+     * Java 侧的解析完全没算进去 —— 也就是说过去那个「108 KB / 70 ms」**不含解析成本**，
+     * 拿它当优化基线会得出错误结论。用微秒是因为好的情况只有几百微秒，
+     * 毫秒精度会直接舍成 0。
+     */
+    data class ParseSample(val bytes: Int, val micros: Long)
+
     private val samples = ArrayDeque<Sample>()
+
+    private val parses = ArrayDeque<ParseSample>()
 
     @Volatile
     private var dumps = 0
+
+    @Volatile
+    private var parseRuns = 0
 
     @Volatile
     private var corrections = 0
@@ -38,7 +53,21 @@ object Metrics {
         corrections++
     }
 
+    /**
+     * 记一次解析。**注意**：它和 [recordDump] 不是一对一的关系 ——
+     * 一份 dump 会被解析多次（一拍里每个窗口 `find` 一次、末段兜底再找一次），
+     * 所以 `parseCount` 通常是 `dumpCount` 的 2 倍上下。这个倍数本身就是"能不能省"的线索。
+     */
+    @Synchronized
+    fun recordParse(bytes: Int, micros: Long) {
+        parseRuns++
+        parses.addLast(ParseSample(bytes, micros))
+        while (parses.size > WINDOW) parses.removeFirst()
+    }
+
     val dumpCount: Int get() = dumps
+
+    val parseCount: Int get() = parseRuns
 
     val correctionCount: Int get() = corrections
 
@@ -46,9 +75,14 @@ object Metrics {
     fun snapshot(): List<Sample> = samples.toList()
 
     @Synchronized
+    fun parseSnapshot(): List<ParseSample> = parses.toList()
+
+    @Synchronized
     fun reset() {
         samples.clear()
+        parses.clear()
         dumps = 0
+        parseRuns = 0
         corrections = 0
     }
 

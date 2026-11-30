@@ -49,4 +49,24 @@ class SelfCheckFormatTest {
         assertEquals("读不到", SelfCheck.bucketWord(""))
         assertEquals("99", SelfCheck.bucketWord("99"))
     }
+
+    @Test
+    fun short_durations_are_reported_in_microseconds() {
+        // 解析快的时候只有几百微秒，写成 "0 ms" 会让人以为没测到
+        assertEquals("850 µs", SelfCheck.durationWord(850))
+        assertEquals("999 µs", SelfCheck.durationWord(999))
+    }
+
+    @Test
+    fun millisecond_durations_keep_one_decimal() {
+        assertEquals("1.0 ms", SelfCheck.durationWord(1_000))
+        assertEquals("12.3 ms", SelfCheck.durationWord(12_345))
+        assertEquals("108.0 ms", SelfCheck.durationWord(108_000))
+    }
+
+    @Test
+    fun zero_duration_means_not_measured_yet() {
+        assertEquals("—", SelfCheck.durationWord(0))
+        assertEquals("—", SelfCheck.durationWord(-5))
+    }
 }

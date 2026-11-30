@@ -35,7 +35,13 @@ object TickPolicy {
      */
     const val FAST_HOLD_MS = 10_000L
 
-    /** 开工后第一拍的延迟：给系统留出把窗口拉起来的时间（沿用 1.11 的 6 s）。 */
+    /**
+     * `startWatchdog()` 默认首拍延迟的兜底值（6 s）。
+     *
+     * **实际开工路径不用它**：`WorkbenchController.startScene` 显式传 [TICK_MS]（2 s），
+     * 1.2 起首拍就从 6 s 提前到 2 s（真机开工 5.34 → 3.31 s）。留着这个常量只是给默认参数
+     * 一个保守值，别拿它算开工耗时。
+     */
     const val START_DELAY_MS = 6_000L
 
     /** 心跳日志间隔：按**时间**算而不是按拍数，两种节拍下都是 5 分钟一条。 */

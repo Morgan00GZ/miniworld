@@ -32,7 +32,11 @@ data class SelfCheckReport(
     val dumpBytesP50: Long,
     val dumpBytesP95: Long,
     val dumpMillisP50: Long,
-    val dumpMillisP95: Long
+    val dumpMillisP95: Long,
+    /** 解析次数。一份 dump 会被解析多次（每个窗口 `find` 一次 + 末段兜底再找一次），通常约 2×。 */
+    val parseCount: Int,
+    val parseMicrosP50: Long,
+    val parseMicrosP95: Long
 )
 
 object SelfCheck {
@@ -54,6 +58,7 @@ object SelfCheck {
         val samples = Metrics.snapshot()
         val bytes = samples.map { it.bytes.toLong() }
         val millis = samples.map { it.millis }
+        val parseMicros = Metrics.parseSnapshot().map { it.micros }
 
         return SelfCheckReport(
             shizuku = shizuku,
@@ -69,8 +74,23 @@ object SelfCheck {
             dumpBytesP50 = Metrics.p50(bytes),
             dumpBytesP95 = Metrics.p95(bytes),
             dumpMillisP50 = Metrics.p50(millis),
-            dumpMillisP95 = Metrics.p95(millis)
+            dumpMillisP95 = Metrics.p95(millis),
+            parseCount = Metrics.parseCount,
+            parseMicrosP50 = Metrics.p50(parseMicros),
+            parseMicrosP95 = Metrics.p95(parseMicros)
         )
+    }
+
+    /**
+     * 微秒 → 面板上的短值：不到 1 ms 写 µs，否则一位小数的 ms。
+     *
+     * 为什么不统一用毫秒：正常一次解析只有几百微秒，写成 `0 ms` 会让人以为没测到。
+     * 手工拼小数而不用 `String.format`，是为了不受默认 Locale 影响（某些语言用逗号做小数点）。
+     */
+    internal fun durationWord(micros: Long): String = when {
+        micros <= 0L -> "—"
+        micros < 1_000L -> "$micros µs"
+        else -> "${micros / 1_000}.${(micros % 1_000) / 100} ms"
     }
 
     /**

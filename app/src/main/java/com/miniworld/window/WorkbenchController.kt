@@ -28,6 +28,7 @@ import com.miniworld.system.Diag
 import com.miniworld.system.FreeformController
 import com.miniworld.system.KeepAlive
 import com.miniworld.system.ScreenMetrics
+import com.miniworld.system.TaskInfo
 import com.miniworld.system.TaskInspector
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -132,6 +133,12 @@ class WorkbenchController(context: Context) {
     /** 交还焦点动作的最小间隔：万一系统反复把窗口顶上来，不至于和它来回抢。 */
     private var lastFocusHandBackAt = 0L
 
+    /** 兜底置顶的诊断日志节流：同一状态最多每 60 s 记一行（**只写日志，不改判定**）。 */
+    private var lastFallbackFocusLogAt = 0L
+
+    /** 距上一次诊断日志以来兜底置顶又触发了几次，用来识别"每拍都在顶"。 */
+    private var fallbackFocusHits = 0
+
     /**
      * 焦点被系统抢走时把它还回去（最小改动版，**不动任何几何**）。
      *
@@ -149,27 +156,29 @@ class WorkbenchController(context: Context) {
      * （那条路会由系统重排 + forceReconcile 自己好）。
      */
     private fun handBackStolenFocus(dump: String): Boolean {
-        if (state.manualOverlay != null) return false
-        if (appContext.resources.configuration.orientation ==
-            android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        ) {
-            return false
-        }
+        // 六条前置条件在 ReconcilePolicy.shouldHandBackFocus（纯函数、有单测），这里只做"取素材 + 生效"。
+        // 与搬走前唯一的差别：快照改成在判定前解析（它是纯解析、无副作用），
+        // 代价是横屏时多扫一遍文本，换来"判据只有一处"。
         val managed = (
             state.windows.map { it.packageName } +
                 (state.scene?.slots?.map { it.packageName } ?: emptyList())
             ).toSet()
-        if (managed.isEmpty()) return false
-
         val snap = TaskInspector.focusSnapshot(dump)
-        val focusedPkg = snap.focusedPackage ?: return false
-        if (!managed.contains(focusedPkg)) return false
-        val target = snap.resumedTaskId ?: return false
-        if (target == snap.focusedTaskId) return false
         val now = System.currentTimeMillis()
-        if (now - lastFocusHandBackAt < 3_000) return false
+        val shouldHandBack = ReconcilePolicy.shouldHandBackFocus(
+            manualOverlay = state.manualOverlay,
+            landscape = appContext.resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+            managed = managed,
+            focusedPackage = snap.focusedPackage,
+            focusedTaskId = snap.focusedTaskId,
+            resumedTaskId = snap.resumedTaskId,
+            msSinceLastHandBack = now - lastFocusHandBackAt
+        )
+        if (!shouldHandBack) return false
+        val target = snap.resumedTaskId ?: return false
         lastFocusHandBackAt = now
-        Diag.log(TAG, "焦点被抢：$focusedPkg（任务 ${snap.focusedTaskId}）-> 交还给任务 $target")
+        Diag.log(TAG, "焦点被抢：${snap.focusedPackage}（任务 ${snap.focusedTaskId}）-> 交还给任务 $target")
         FreeformController.focusTask(target, null)
         return true
     }
@@ -473,19 +482,18 @@ class WorkbenchController(context: Context) {
                 return@forEachIndexed
             }
             notePresent(window)
-            if (!task.isFreeform) return@forEachIndexed
-            if (task.bounds != target) {
-                // 和弹出时一样走"先小后大"两步：单次 resize 在转屏之后经常不生效，
-                // 结果就是"收起状态下转一下屏，浮窗又自己弹出来"（真机 m02032 第二条）。
-                FreeformController.resizeTask(task.taskId, scaled(target, 3, 5), verify = false)
-                Thread.sleep(200)
-                // 两步都不复查：这一拍开头已经有 dump 了，下一拍还会再读一次，
-                // 中间多查两遍只是把同一份 72 KB 读两遍（一拍一份 dump）。
-                FreeformController.resizeTask(task.taskId, target, verify = false)
-                Diag.log(TAG, "校正：${window.packageName} ${task.bounds} -> $target")
-                com.miniworld.system.Metrics.bumpCorrection()
-                moved = true
-            }
+            // 只掰还在自由窗口里的任务（全屏任务刻意不掰，理由见 ReconcilePolicy.shouldResize）。
+            if (!ReconcilePolicy.shouldResize(task.isFreeform, task.bounds, target)) return@forEachIndexed
+            // 和弹出时一样走"先小后大"两步：单次 resize 在转屏之后经常不生效，
+            // 结果就是"收起状态下转一下屏，浮窗又自己弹出来"（真机 m02032 第二条）。
+            FreeformController.resizeTask(task.taskId, scaled(target, 3, 5), verify = false)
+            Thread.sleep(200)
+            // 两步都不复查：这一拍开头已经有 dump 了，下一拍还会再读一次，
+            // 中间多查两遍只是把同一份 72 KB 读两遍（一拍一份 dump）。
+            FreeformController.resizeTask(task.taskId, target, verify = false)
+            Diag.log(TAG, "校正：${window.packageName} ${task.bounds} -> $target")
+            com.miniworld.system.Metrics.bumpCorrection()
+            moved = true
         }
 
         // 焦点被别的全屏任务抢走 → 还给用户真正在看的那个任务：只发一条 am task focus，几何不动。
@@ -509,13 +517,44 @@ class WorkbenchController(context: Context) {
         val singleDot = ordered.size == 1
         ordered.firstOrNull()?.let { main ->
             TaskInspector.find(main.packageName, main.userId, dump)?.let { task ->
-                if (singleDot && task.visible) return@let
+                if (!ReconcilePolicy.shouldFallbackFocus(singleDot, task.visible)) return@let
+                logFallbackFocus(main, task, dump)
                 FreeformController.focusTask(task.taskId, main.component)
             }
         }
     }
 
-    // -------------------------------------------------- 掉线判定与自愈（条目 6）
+    /**
+     * 记录一次「兜底置顶」的现场 —— **只写日志，不改任何判定**（2026-11-30 加）。
+     *
+     * 要回答的问题只有一个：这条兜底触发时，到底是「用户在桌面、任务其实还活着」，
+     * 还是「窗口真被系统藏起来了」。这两种情况该做的事相反（前者应该放过，后者应该补），
+     * 但判据 `visible=false` 区分不出来 —— 真机现象是「受管应用被拉成全屏之后上滑回桌面，
+     * 那个全屏窗口每隔几秒又自己弹出来」，点 Dock 能治，但根因没定。
+     *
+     * 节流：每 60 s 最多一行，并附这一分钟内触发了几次。
+     * 为什么必须节流：异常态下这条兜底是**每拍**触发（空闲档 5 s 一次），
+     * 逐次写盘会把 512 KB 的 `diag.log` 顶满、整个文件被删重来，反而看不到真正要查的那次。
+     */
+    private fun logFallbackFocus(window: LiveWindow, task: TaskInfo, dump: String) {
+        fallbackFocusHits++
+        val now = System.currentTimeMillis()
+        if (now - lastFallbackFocusLogAt < 60_000) return
+        lastFallbackFocusLogAt = now
+        val snap = TaskInspector.focusSnapshot(dump)
+        val atHome = snap.focusedPackage == "com.miui.home"
+        Diag.log(
+            TAG,
+            "兜底置顶：${window.packageName}@${window.userId}" +
+                " mode=${task.windowingModeRaw} bounds=${task.bounds ?: "?"}" +
+                " visible=${task.visible} 焦点=${snap.focusedPackage ?: "?"}#${snap.focusedTaskId ?: -1}" +
+                " 在桌面=$atHome 用户在看的任务=${snap.resumedTaskId ?: -1}" +
+                " 近 60 s 触发 $fallbackFocusHits 次"
+        )
+        fallbackFocusHits = 0
+    }
+
+    // -------------------------------------------------- 掉线判定与自愈（1.2 提交说明的条目 5/6；与《项目文档》§6 表的 #6 无关）
 
     /** 每个窗口连续几拍没找到任务。key = 包名#用户号。 */
     private val missTicks = HashMap<String, Int>()
@@ -1045,8 +1084,10 @@ class WorkbenchController(context: Context) {
         // 屏幕当前是不是横着：ScreenMetrics 取的是自然方向尺寸（总是竖的 1220×2656），
         // 所以横屏时必须把长边当宽用，否则浮窗又窄又长（真机 m02032 第一条）。
         val rotation = runCatching {
-            (appContext.getSystemService(android.content.Context.WINDOW_SERVICE)
-                as android.view.WindowManager).defaultDisplay.rotation
+            // 不用 WindowManager.defaultDisplay（已废弃）：DisplayManager 是官方替代，
+            // 与 isDisplayOn() 走同一条路，屏幕状态的判断只留一种写法。
+            val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
         }.getOrDefault(0)
         val landscape = rotation == 1 || rotation == 3
         val availW = if (landscape) maxOf(fullW, fullH) else minOf(fullW, fullH)

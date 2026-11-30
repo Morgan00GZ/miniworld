@@ -132,6 +132,10 @@ object TaskInspector {
 
     fun parse(dump: String): List<TaskInfo> {
         if (dump.isBlank()) return emptyList()
+        // 计时只服务「自检」面板：这段是纯 CPU 工作，过去一个数字都没有，
+        // 于是"省文本"这件事一直只能拿 shell 往返时间（70 ms）当基线 —— 那里面不含解析。
+        // 用 nanoTime：解析通常只有几毫秒、好的情况不到 1 ms，毫秒精度会直接舍成 0。
+        val startedNanos = System.nanoTime()
         val lines = dump.lineSequence().toList()
         val result = ArrayList<TaskInfo>()
 
@@ -219,7 +223,9 @@ object TaskInspector {
         // 真机夹具 activities-keepalive.txt 里 #88 就出现两次）。重复项没有 mBounds，
         // 一旦被当成独立任务，任何按数量做的判断都会错位。按 taskId 去重，保留**第一次出现**
         //（那一条是带 mBounds / topResumedActivity 的完整块）。
-        return result.distinctBy { it.taskId }
+        return result.distinctBy { it.taskId }.also {
+            Metrics.recordParse(dump.length, (System.nanoTime() - startedNanos) / 1_000L)
+        }
     }
 
     /**

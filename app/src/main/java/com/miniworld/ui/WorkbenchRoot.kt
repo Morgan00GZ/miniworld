@@ -452,7 +452,8 @@ private fun SelfCheckBlock(
                     "dump",
                     if (report.dumpCount == 0) "还没跑过（点启动后回来看）"
                     else "${report.dumpBytesP50 / 1024} KB · ${report.dumpMillisP50} ms" +
-                        "（P50，共 ${report.dumpCount} 次）"
+                        " · 解析 ${SelfCheck.durationWord(report.parseMicrosP50)}" +
+                        "（${report.dumpCount} 次）"
                 )
                 CheckLine("校正次数", "${report.corrections} 次")
             }

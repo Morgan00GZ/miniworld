@@ -70,6 +70,27 @@ class MetricsTest {
     }
 
     @Test
+    fun parse_samples_keep_their_own_ring() {
+        repeat(30) { Metrics.recordParse(it, it.toLong() * 10) }
+        val parses = Metrics.parseSnapshot()
+        assertEquals(Metrics.WINDOW, parses.size)
+        assertEquals(10, parses.first().bytes)
+        assertEquals(290L, parses.last().micros)
+        assertEquals(30, Metrics.parseCount)
+        // 与 dump 的样本互不干扰：解析不能把「一拍一份 dump」的数字冲掉
+        assertTrue(Metrics.snapshot().isEmpty())
+        assertEquals(0, Metrics.dumpCount)
+    }
+
+    @Test
+    fun reset_also_clears_parse_samples() {
+        Metrics.recordParse(100, 900)
+        Metrics.reset()
+        assertTrue(Metrics.parseSnapshot().isEmpty())
+        assertEquals(0, Metrics.parseCount)
+    }
+
+    @Test
     fun reset_clears_samples_and_counters() {
         Metrics.recordDump(100, 5)
         Metrics.bumpCorrection()
