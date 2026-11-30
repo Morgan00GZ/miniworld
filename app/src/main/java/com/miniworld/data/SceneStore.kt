@@ -135,7 +135,19 @@ class SceneStore(context: Context) {
     }
 
     private companion object {
-        const val PREFS = "onestep_scenes"
+        /**
+         * SharedPreferences **文件名**（不是键名）：`/data/data/com.miniworld/shared_prefs/<这里>.xml`。
+         *
+         * 2026-11-30 由 `onestep_scenes`（改名前的「一步工作台」）改为 `miniworld_scenes`。
+         * **故意不写迁移**：改名之后旧文件读不到，升级等于清空，需要重新「更换」选应用、
+         * 重开一次倒置熄屏。这份数据只有"上次选了谁 / 开关开没开"这点内容，重设一次
+         * 比写迁移安全得多（迁移写错会静默把存档覆盖成空，见《项目文档》§6）。
+         *
+         * 哪天真要做迁移：先把旧文件备份出来（`adb shell run-as com.miniworld cat
+         * shared_prefs/onestep_scenes.xml`），再按「读旧 → 校验 → 写新 → 读回比对 → 保留旧键」
+         * 的顺序来，且**绝不在"读到空"时写回**。
+         */
+        const val PREFS = "miniworld_scenes"
         const val KEY_SCENES = "scenes"
         const val KEY_ACTIVE = "active_scene"
         const val KEY_STRATEGY = "working_strategy"
