@@ -38,7 +38,15 @@ object PocketClient {
     )
 
     private const val TAG = "PocketClient"
-    private const val SERVICE_VERSION = 1
+
+    /**
+     * UserService 的版本号。**实现有实质改动也要 +1**，不只是 AIDL 变。
+     *
+     * Shizuku 按这个号决定能否复用已有的服务进程：号不变就沿用旧进程，
+     * 而旧进程里加载的是**旧 APK 的代码**，改了实现也看不到效果（1.43 踩过：
+     * 把 getTasks 换成 getAllRootTaskInfos 后没升号，重装后仍跑旧实现）。
+     */
+    private const val SERVICE_VERSION = 3
     private const val CONNECT_TIMEOUT_MS = 10_000L
 
     private val _state = MutableStateFlow(State())
@@ -113,6 +121,20 @@ object PocketClient {
     }
 
     fun isArmed(): Boolean = armed
+
+    /** UserService 是否已经连上。没开倒置熄屏时通常为 false（那时也不会有 shell 进程）。 */
+    fun isConnected(): Boolean = remote != null
+
+    /**
+     * 同步查询任务列表（1.43 起）。
+     *
+     * **直接在调用线程执行**，不排队到本类的 worker：看门狗本来就是串行的单线程，
+     * 再套一层队列只会把一拍拆成两次唤醒。服务没连上时返回 null，调用方据此退回 dumpsys。
+     */
+    fun queryTasksBlocking(): String? {
+        val service = remote ?: return null
+        return runCatching { service.queryTasks() }.getOrNull()
+    }
 
     fun addListener(newListener: (State) -> Unit) {
         listeners += newListener

@@ -15,11 +15,21 @@ data class TaskInfo(
     val isFreeform: Boolean,
     val visible: Boolean,
     val bounds: Bounds?,
-    val header: String
+    val header: String,
+    /**
+     * 隐藏 API 通道直接给出的用户号。
+     *
+     * `dumpsys` 通道的任务头里带 `U=999`，所以从 [header] 解析即可；而通过
+     * `IActivityTaskManager.getTasks()` 拿到的是结构化对象，用户号是独立字段、任务头不存在。
+     * 为 null 时按 [header] 解析，行为与以前一致。
+     */
+    val userIdHint: Int? = null
 ) {
     /** 任务头里的 U=0 / U=999：0=主系统，999=手机分身(XSpace)。区分同名包的两份实例全靠它。 */
     val userId: Int
-        get() = USER_IN_HEADER.find(header)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        get() = userIdHint
+            ?: USER_IN_HEADER.find(header)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
 
     override fun toString(): String =
         "#$taskId $packageName mode=$windowingModeRaw visible=$visible bounds=${bounds ?: "?"}"

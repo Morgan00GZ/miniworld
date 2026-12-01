@@ -1,5 +1,6 @@
 package com.miniworld.pocket
 
+import android.content.ComponentName
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
@@ -119,6 +120,126 @@ class PocketService : IPocketService.Stub() {
     }
 
     override fun isHolding(): Boolean = holding
+
+    // ---------------------------------------------------------------- 任务列表（R5）
+
+    /**
+     * 任务列表查询：一次 Binder 调用拿到结构化数据。
+     *
+     * 为什么放在这里：本服务跑在 shell（uid=2000），`IActivityTaskManager` 的 `getTasks` /
+     * `getAllRootTaskInfos` 需要 `MANAGE_ACTIVITY_TASKS`，shell 正好有；而应用自己
+     * （untrusted_app）既没权限，也拿不到这个 binder。
+     *
+     * 与 dumpsys 的关系：真机探针实测两者在 `taskId` / `userId` / `mBounds` / `mode` 上
+     * 逐字段一致（含分身 999 与屏幕外 2×2 小点）。但这里**不提供 `topResumedActivity`**
+     * ——`RunningTaskInfo` 没有等价字段，只有 `isFocused`。所以「用户此刻在看哪个任务」
+     * 仍由应用侧用 dumpsys 取，且只在需要时取。
+     */
+    override fun queryTasks(): String = runCatching { queryTasksInner() }
+        .getOrElse { "!${it.javaClass.simpleName}: ${it.message}" }
+
+    private fun queryTasksInner(): String {
+        val service = activityTaskManager()
+        val api = Class.forName("android.app.IActivityTaskManager")
+
+        // **必须优先 getAllRootTaskInfos**：`getTasks` 返回的 `RunningTaskInfo` 在真机上
+        // **不填 `bounds`**（只有 `lastNonFullscreenBounds`），拿它当几何会让每一拍都判成
+        // "尺寸不对"，进而每拍发两条 resize —— 1.43 首版实测踩到过（日志里 `校正：… null ->`）。
+        // `RootTaskInfo` 带 `mBounds`，代价是会多出几个不带 topActivity 的系统容器壳，
+        // 下面按"没有 topActivity 就跳过"过滤掉。
+        val tasks = runCatching {
+            api.getMethod("getAllRootTaskInfos").invoke(service) as? List<*>
+        }.getOrNull() ?: runCatching {
+            api.getMethod(
+                "getTasks",
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ).invoke(service, 64, false, false, 0) as? List<*>
+        }.getOrNull() ?: return "!getAllRootTaskInfos 与 getTasks 都不可用"
+
+        val sb = StringBuilder()
+        var count = 0
+        for (task in tasks) {
+            if (task == null) continue
+            val id = intField(task, "taskId") ?: continue
+            val top = (field(task, "topActivity") as? ComponentName)
+                ?.let { "${it.packageName}/${it.className}" }.orEmpty()
+            // 没有 topActivity 的项是系统的小窗容器壳，不承载应用，直接跳过
+            if (top.isEmpty()) continue
+            val visible = boolField(task, "isVisible") ?: boolField(task, "visible") ?: false
+            val focused = boolField(task, "isFocused") ?: false
+            val b = boundsOf(task)
+            sb.append(id).append('\t')
+                .append(top.substringBefore('/')).append('\t')
+                .append(intField(task, "userId") ?: 0).append('\t')
+                .append(b[0]).append('\t').append(b[1]).append('\t')
+                .append(b[2]).append('\t').append(b[3]).append('\t')
+                .append(if (visible) 1 else 0).append('\t')
+                .append(windowingModeOf(task)).append('\t')
+                .append(if (focused) 1 else 0).append('\t')
+                .append(top).append('\n')
+            count++
+        }
+        if (count == 0) diagnose = "queryTasks 返回 0 项（服务在，但没拿到任务）"
+        return sb.toString()
+    }
+
+    /** `ServiceManager.getService("activity_task")` —— **不是 "activity"**，见探针记录。 */
+    private fun activityTaskManager(): Any {
+        cachedAtm?.let { return it }
+        val sm = Class.forName("android.os.ServiceManager")
+        val binder = sm.getMethod("getService", String::class.java)
+            .invoke(null, "activity_task") as? IBinder
+            ?: throw IllegalStateException("activity_task service 不存在")
+        val stub = Class.forName("android.app.IActivityTaskManager\$Stub")
+        val iface = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+        cachedAtm = iface
+        return iface
+    }
+
+    @Volatile
+    private var cachedAtm: Any? = null
+
+    /** 沿父类链找字段：`RootTaskInfo` / `RunningTaskInfo` 的字段分散在自己和 `TaskInfo` 上。 */
+    private fun field(target: Any, name: String): Any? {
+        var c: Class<*>? = target.javaClass
+        while (c != null && c != Any::class.java) {
+            try {
+                val f = c.getDeclaredField(name)
+                f.isAccessible = true
+                return f.get(target)
+            } catch (_: Throwable) {
+                // 继续往上找
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun intField(target: Any, name: String): Int? = field(target, name) as? Int
+
+    private fun boolField(target: Any, name: String): Boolean? = field(target, name) as? Boolean
+
+    private fun boundsOf(task: Any): IntArray {
+        val r = field(task, "bounds") ?: return intArrayOf(0, 0, 0, 0)
+        return intArrayOf(
+            (field(r, "left") as? Int) ?: 0,
+            (field(r, "top") as? Int) ?: 0,
+            (field(r, "right") as? Int) ?: 0,
+            (field(r, "bottom") as? Int) ?: 0
+        )
+    }
+
+    /** `Configuration.windowConfiguration.getWindowingMode()`：标准 FREEFORM = 5、fullscreen = 1。 */
+    private fun windowingModeOf(task: Any): Int {
+        val cfg = field(task, "configuration") ?: return -1
+        val wc = field(cfg, "windowConfiguration") ?: return -1
+        return runCatching {
+            wc.javaClass.getMethod("getWindowingMode").invoke(wc) as Int
+        }.getOrDefault(-1)
+    }
 
     override fun peerUid(): Int = Process.myUid()
 

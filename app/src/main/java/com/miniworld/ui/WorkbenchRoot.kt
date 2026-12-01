@@ -466,6 +466,8 @@ private fun SelfCheckBlock(
                         " · 解析 ${SelfCheck.durationWord(report.parseMicrosP50)}" +
                         "（${report.dumpCount} 次）"
                 )
+                // 取数通道：走隐藏 API 时不会再有 dump，这一行就是"到底走的哪条路"的唯一凭据
+                CheckLine("任务通道", report.taskChannel)
                 CheckLine("校正次数", "${report.corrections} 次")
             }
             Text(

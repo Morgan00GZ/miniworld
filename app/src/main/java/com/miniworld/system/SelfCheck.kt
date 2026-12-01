@@ -36,7 +36,9 @@ data class SelfCheckReport(
     /** 解析次数。一份 dump 会被解析多次（每个窗口 `find` 一次 + 末段兜底再找一次），通常约 2×。 */
     val parseCount: Int,
     val parseMicrosP50: Long,
-    val parseMicrosP95: Long
+    val parseMicrosP95: Long,
+    /** 任务列表的取数通道（1.43 起）：隐藏 API / dumpsys，退回时会带上原因。 */
+    val taskChannel: String
 )
 
 object SelfCheck {
@@ -77,8 +79,28 @@ object SelfCheck {
             dumpMillisP95 = Metrics.p95(millis),
             parseCount = Metrics.parseCount,
             parseMicrosP50 = Metrics.p50(parseMicros),
-            parseMicrosP95 = Metrics.p95(parseMicros)
+            parseMicrosP95 = Metrics.p95(parseMicros),
+            taskChannel = taskChannelWord()
         )
+    }
+
+    /**
+     * 当前走哪条取数通道。
+     *
+     * 「隐藏 API」= 经 Shizuku 的 UserService 一次 Binder 调用（约 0.7 ms）；
+     * 「dumpsys」= 起一个 `sh` 跑 `dumpsys activity activities`（约 20 ms）。
+     *
+     * 退回时会带上原因，方便一眼看出是"服务没连"还是"反射被拦"：
+     * 前者属正常（没开倒置熄屏），后者才是这台 ROM 不支持。
+     */
+    internal fun taskChannelWord(): String {
+        val base = when (TaskSource.lastChannel) {
+            TaskSource.Channel.HIDDEN -> "隐藏 API"
+            TaskSource.Channel.DUMPSYS -> "dumpsys"
+            TaskSource.Channel.NONE -> "尚未取数"
+        }
+        val reason = TaskSource.lastError
+        return if (reason.isNullOrBlank()) base else "$base（已退回：$reason）"
     }
 
     /**

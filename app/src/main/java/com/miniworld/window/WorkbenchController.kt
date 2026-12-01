@@ -30,6 +30,7 @@ import com.miniworld.system.KeepAlive
 import com.miniworld.system.ScreenMetrics
 import com.miniworld.system.TaskInfo
 import com.miniworld.system.TaskInspector
+import com.miniworld.system.TaskSource
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -167,7 +168,7 @@ class WorkbenchController(context: Context) {
      * 只在"小点模式 + 竖屏"动手：浮出态不碰（那时它本来就该拿着焦点）；横屏/旋转期间不介入
      * （那条路会由系统重排 + forceReconcile 自己好）。
      */
-    private fun handBackStolenFocus(dump: String): Boolean {
+    private fun handBackStolenFocus(snapshot: TaskSource.Snapshot): Boolean {
         // 六条前置条件在 ReconcilePolicy.shouldHandBackFocus（纯函数、有单测），这里只做"取素材 + 生效"。
         //
         // 下面这三条"廉价早退"与纯函数的前三条一字不差，放在这里**只为省掉一次全文扫描**：
@@ -184,22 +185,34 @@ class WorkbenchController(context: Context) {
                 (state.scene?.slots?.map { it.packageName } ?: emptyList())
             ).toSet()
         if (managed.isEmpty()) return false
-        val snap = TaskInspector.focusSnapshot(dump)
+
+        // 隐藏通道先做一次**便宜的预筛**：焦点根本不在受管应用上时，这里就可以收工，
+        // 不必为了拿「用户在看哪个任务」再跑那 20 ms 的 dumpsys。
+        // 正常挂机（用户在桌面或别的应用里）走的正是这条路 —— R5 省下的开销主要来自这一步。
+        // 注意它只负责"提前 return false"，真正的判据仍然是 shouldHandBackFocus。
+        if (snapshot.channel == TaskSource.Channel.HIDDEN) {
+            val focused = snapshot.focusedPackage ?: return false
+            if (focused !in managed) return false
+        }
+
+        // 需要 `topResumedActivity`（"用户此刻真正在看哪个任务"）—— 只有 dumpsys 给得出。
+        val dump = snapshot.dump ?: TaskInspector.dumpOrNull() ?: return false
+        val focus = TaskInspector.focusSnapshot(dump)
         val now = System.currentTimeMillis()
         val shouldHandBack = ReconcilePolicy.shouldHandBackFocus(
             manualOverlay = state.manualOverlay,
             landscape = appContext.resources.configuration.orientation ==
                 android.content.res.Configuration.ORIENTATION_LANDSCAPE,
             managed = managed,
-            focusedPackage = snap.focusedPackage,
-            focusedTaskId = snap.focusedTaskId,
-            resumedTaskId = snap.resumedTaskId,
+            focusedPackage = focus.focusedPackage,
+            focusedTaskId = focus.focusedTaskId,
+            resumedTaskId = focus.resumedTaskId,
             msSinceLastHandBack = now - lastFocusHandBackAt
         )
         if (!shouldHandBack) return false
-        val target = snap.resumedTaskId ?: return false
+        val target = focus.resumedTaskId ?: return false
         lastFocusHandBackAt = now
-        Diag.log(TAG, "焦点被抢：${snap.focusedPackage}（任务 ${snap.focusedTaskId}）-> 交还给任务 $target")
+        Diag.log(TAG, "焦点被抢：${focus.focusedPackage}（任务 ${focus.focusedTaskId}）-> 交还给任务 $target")
         FreeformController.focusTask(target, null)
         return true
     }
@@ -498,14 +511,10 @@ class WorkbenchController(context: Context) {
         val scene = current.scene ?: return
         if (current.mode != WorkbenchMode.FREEFORM_TILING) return
 
-        // S1：一拍只取一份任务列表，下面所有判断都复用这一份。
-        // 原来一拍要 dump 3 次（find / focusSnapshot / 末尾兜底 find），每次都是一条
-        // `dumpsys activity activities`（真机实测约 0.01 s、72 KB，还要经 Shizuku 起一个 sh）。
-        // 拿不到就整拍跳过：宁可这一拍什么都不做，也不能把"没查到"当成"任务不见了"。
-        val dump = TaskInspector.dumpOrNull() ?: return
-        // 解析一次，下面所有按包名查任务都在这份列表里找。
-        // 以前每个窗口一次 find、末段兜底再一次，每次 find 都把整段文本重新解析一遍。
-        val tasks = TaskInspector.parse(dump)
+        // 一拍只取一份任务列表，下面所有判断都复用这一份。
+        // 通道由 TaskSource 选：服务连着就走隐藏 API（0.7 ms）；否则走 dumpsys（20 ms）。
+        val snap = TaskSource.load() ?: return
+        val tasks = snap.tasks
 
         val available = ScreenMetrics.read(appContext)
             .availableBounds(rightInset = DockView.widthPx(appContext))
@@ -531,7 +540,7 @@ class WorkbenchController(context: Context) {
             val task = TaskInspector.findIn(tasks, window.packageName, window.userId)
             if (task == null) {
                 // 任务不见了：以前这里静默跳过，界面照样写「运行中」，挂机掉了用户毫不知情。
-                noteMissing(window, dump)
+                noteMissing(window, snap)
                 return@forEachIndexed
             }
             notePresent(window)
@@ -550,7 +559,7 @@ class WorkbenchController(context: Context) {
         }
 
         // 焦点被别的全屏任务抢走 → 还给用户真正在看的那个任务：只发一条 am task focus，几何不动。
-        val handedBack = handBackStolenFocus(dump)
+        val handedBack = handBackStolenFocus(snap)
 
         // 这一拍真的动过东西（校正过窗口 / 交还过焦点）→ 接下来 10 s 保持快档盯着它落位。
         // 熄屏慢档下这一步很关键：一次 resize 要"先小后大"两步才生效，不能发完就睡 20 s。
@@ -571,7 +580,7 @@ class WorkbenchController(context: Context) {
         ordered.firstOrNull()?.let { main ->
             TaskInspector.findIn(tasks, main.packageName, main.userId)?.let { task ->
                 if (!ReconcilePolicy.shouldFallbackFocus(singleDot, task.visible)) return@let
-                logFallbackFocus(main, task, dump)
+                logFallbackFocus(main, task, snap)
                 FreeformController.focusTask(task.taskId, main.component)
             }
         }
@@ -589,20 +598,27 @@ class WorkbenchController(context: Context) {
      * 为什么必须节流：异常态下这条兜底是**每拍**触发（空闲档 5 s 一次），
      * 逐次写盘会把 512 KB 的 `diag.log` 顶满、整个文件被删重来，反而看不到真正要查的那次。
      */
-    private fun logFallbackFocus(window: LiveWindow, task: TaskInfo, dump: String) {
+    private fun logFallbackFocus(window: LiveWindow, task: TaskInfo, snapshot: TaskSource.Snapshot) {
         fallbackFocusHits++
         val now = System.currentTimeMillis()
         if (now - lastFallbackFocusLogAt < 60_000) return
         lastFallbackFocusLogAt = now
-        val snap = TaskInspector.focusSnapshot(dump)
-        val atHome = snap.focusedPackage == "com.miui.home"
+        // 焦点信息：dumpsys 通道直接用原文；隐藏通道没有原文 —— 这条日志 60 秒才写一次，
+        // 为了诊断完整，这里补跑一次 dumpsys 拿「用户在看的任务」，成本可忽略。
+        val focus = when {
+            snapshot.dump != null -> TaskInspector.focusSnapshot(snapshot.dump)
+            else -> TaskInspector.dumpOrNull()?.let { TaskInspector.focusSnapshot(it) }
+        }
+        val focusedPackage = snapshot.focusedPackage ?: focus?.focusedPackage
+        val focusedTaskId = snapshot.focusedTaskId ?: focus?.focusedTaskId
+        val atHome = focusedPackage == "com.miui.home"
         Diag.log(
             TAG,
             "兜底置顶：${window.packageName}@${window.userId}" +
                 " mode=${task.windowingModeRaw} bounds=${task.bounds ?: "?"}" +
-                " visible=${task.visible} 焦点=${snap.focusedPackage ?: "?"}#${snap.focusedTaskId ?: -1}" +
-                " 在桌面=$atHome 用户在看的任务=${snap.resumedTaskId ?: -1}" +
-                " 近 60 s 触发 $fallbackFocusHits 次"
+                " visible=${task.visible} 焦点=${focusedPackage ?: "?"}#${focusedTaskId ?: -1}" +
+                " 在桌面=$atHome 用户在看的任务=${focus?.resumedTaskId ?: -1}" +
+                " 通道=${snapshot.channel.label} 近 60 s 触发 $fallbackFocusHits 次"
         )
         fallbackFocusHits = 0
     }
@@ -650,7 +666,7 @@ class WorkbenchController(context: Context) {
      * 不能一拍就判：dump 偶尔会漏一两个任务，一秒内的误判既会让界面闪「已掉线」，
      * 更糟的是触发重开。亮屏 2 s 一拍 → 3 拍约 6 s，够慢也够快。
      */
-    private fun noteMissing(window: LiveWindow, dump: String) {
+    private fun noteMissing(window: LiveWindow, snapshot: TaskSource.Snapshot) {
         if (pocketScreenOff()) {
             if (!pocketSuppressNoted) {
                 pocketSuppressNoted = true
@@ -669,7 +685,14 @@ class WorkbenchController(context: Context) {
             label = label,
             now = System.currentTimeMillis(),
             canRelaunch = window.component != null,
-            busyElsewhere = { userIsBusyElsewhere(dump) }
+            busyElsewhere = {
+                // 只有在"已经判丢、准备动手"这一刻才需要知道用户是不是在用别的应用。
+                // 隐藏通道没有原文，就补一次 dumpsys —— 它几秒才走到一次，值得。
+                // 连 dump 都拿不到时按"不忙"处理（与原 userIsBusyElsewhere 的默认一致）：
+                // 掉线恢复比"怕打扰"更重要。
+                val dump = snapshot.dump ?: TaskInspector.dumpOrNull()
+                dump != null && userIsBusyElsewhere(dump)
+            }
         )
         if (decision.justLost) {
             Diag.log(TAG, "掉线：$label（连续 ${decision.lostTicks} 拍找不到任务）")
@@ -755,6 +778,9 @@ class WorkbenchController(context: Context) {
     // ------------------------------------------------------------------ 开工
 
     fun startScene(scene: Scene, mode: WorkbenchMode) = submit("开工") {
+        // 每次开工都给隐藏通道一次机会：上次可能因为 Shizuku 断开被判死，
+        // 而这一刻用户可能刚把服务重新连上。判死只在**单次开工期间**有效。
+        TaskSource.reset()
         Diag.log(TAG, "startScene 调用栈：" + Throwable().stackTrace.drop(1).take(5).joinToString("|"))
         if (scene.slots.isEmpty()) {
             update { it.copy(message = "这个场景里还没有应用") }
