@@ -12,8 +12,8 @@ android {
         applicationId = "com.miniworld"
         minSdk = 30
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.43"
+        versionCode = 14
+        versionName = "1.44-dev"
     }
 
     buildTypes {
