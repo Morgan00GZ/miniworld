@@ -39,9 +39,7 @@ object ScreenMetrics {
     }
 
     @Suppress("DEPRECATION")
-    fun read(context: Context, force: Boolean = false): Screen {
-        cached?.let { if (!force) return it }
-
+    fun read(context: Context): Screen {
         val metrics = DisplayMetrics()
         val display = context.getSystemService(DisplayManager::class.java)
             ?.getDisplay(Display.DEFAULT_DISPLAY)
@@ -57,29 +55,12 @@ object ScreenMetrics {
         val height = if (metrics.heightPixels > 0) metrics.heightPixels else 2400
         val density = if (metrics.density > 0f) metrics.density else 3f
 
-        val screen = Screen(
+        return Screen(
             width = width,
             height = height,
             topInset = systemDimension(context, "status_bar_height", (26 * density).toInt()),
             bottomInset = systemDimension(context, "navigation_bar_height", (16 * density).toInt())
         )
-        cached = screen
-        return screen
-    }
-
-    /**
-     * 缓存的屏幕指标。
-     *
-     * 为什么要缓存：`getRealMetrics` 是一次 binder 调用，两个 `getIdentifier` 还要查资源表，
-     * 而看门狗一拍要取 2~3 次（校正一次、算小点再一次）。屏幕尺寸在**配置不变时是常量**，
-     * 每拍重查纯属浪费。转屏 / 分屏 / 折叠态切换都走 `onConfigurationChanged`，那里会清缓存。
-     */
-    @Volatile
-    private var cached: Screen? = null
-
-    /** 尺寸或系统栏可能变了：下次 [read] 重新取。 */
-    fun invalidate() {
-        cached = null
     }
 
     private fun systemDimension(context: Context, name: String, fallback: Int): Int {

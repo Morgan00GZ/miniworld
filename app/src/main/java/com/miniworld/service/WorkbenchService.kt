@@ -181,8 +181,6 @@ class WorkbenchService : Service(), DockView.Listener {
      */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        // 转屏 / 分屏 / 折叠态切换：屏幕指标与系统栏都可能变，缓存的先作废。
-        com.miniworld.system.ScreenMetrics.invalidate()
         controller.forceReconcile()
     }
 

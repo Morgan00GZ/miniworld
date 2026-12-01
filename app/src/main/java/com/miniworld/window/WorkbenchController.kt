@@ -491,11 +491,7 @@ class WorkbenchController(context: Context) {
     }
 
     /** 屏幕方向/尺寸变化后立刻校正一次（不等看门狗的下一拍）。 */
-    fun forceReconcile() = submit("旋转后校正") {
-        // 尺寸/系统栏可能变了，缓存的屏幕指标先作废（否则转屏后还按旧尺寸算格子）。
-        com.miniworld.system.ScreenMetrics.invalidate()
-        reconcileBounds()
-    }
+    fun forceReconcile() = submit("旋转后校正") { reconcileBounds() }
 
     private fun reconcileBounds() {
         val current = state
