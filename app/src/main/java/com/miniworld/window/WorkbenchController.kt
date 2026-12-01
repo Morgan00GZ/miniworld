@@ -609,20 +609,13 @@ class WorkbenchController(context: Context) {
 
     // -------------------------------------------------- 掉线判定与自愈（1.2 提交说明的条目 5/6；与《项目文档》§6 表的 #6 无关）
 
-    /** 每个窗口连续几拍没找到任务。key = 包名#用户号。 */
-    private val missTicks = HashMap<String, Int>()
-
-    /** 每个窗口已经自动重开过几次。 */
-    private val relaunchTries = HashMap<String, Int>()
-
-    /** 每个窗口上次自动重开的时间点，用来做"重开冷却"（见 DropPolicy.RELAUNCH_GRACE_MS）。 */
-    private val lastRelaunchAt = HashMap<String, Long>()
-
-    /** 当前「已掉线」的窗口：key -> 给人看的名字（界面和通知都读它）。 */
-    private val lostWindows = LinkedHashMap<String, String>()
-
-    /** 已经记过一次「因为前景是别的应用而暂不重开」的窗口，避免每拍刷同一行日志。 */
-    private val suppressNoted = HashSet<String>()
+    /**
+     * 掉线记账：连续几拍没找到、重开过几次、上次重开何时、哪些已提醒过。
+     *
+     * 这套状态全部搬到了 [DropTracker]（纯逻辑、有单测），这里只留"什么时候问它、问完做什么"。
+     * 判据仍在 [DropPolicy]。
+     */
+    private val drops = DropTracker()
 
     /** 本轮熄屏是否已经记过一行「暂停掉线判定」，避免 20 s 一拍刷满日志。 */
     private var pocketSuppressNoted = false
@@ -666,29 +659,29 @@ class WorkbenchController(context: Context) {
             return
         }
         if (pocketSuppressNoted) pocketSuppressNoted = false
+
         val key = keyOf(window)
-        val misses = (missTicks[key] ?: 0) + 1
-        missTicks[key] = misses
-        if (!DropPolicy.isLost(misses)) return
-        if (!lostWindows.containsKey(key)) {
-            lostWindows[key] = labelOf(window)
-            Diag.log(TAG, "掉线：${labelOf(window)}（连续 $misses 拍找不到任务）")
+        val label = labelOf(window)
+        // 记账全部交给 DropTracker（连续拍数、重开次数、冷却、已提醒集合）。
+        // busyElsewhere 用 lambda 传入：它要解析 dump，而前两拍还没判定掉线，不该白算。
+        val decision = drops.onMissing(
+            key = key,
+            label = label,
+            now = System.currentTimeMillis(),
+            canRelaunch = window.component != null,
+            busyElsewhere = { userIsBusyElsewhere(dump) }
+        )
+        if (decision.justLost) {
+            Diag.log(TAG, "掉线：$label（连续 ${decision.lostTicks} 拍找不到任务）")
             publishLost()
         }
-        if (userIsBusyElsewhere(dump)) {
+        if (decision.suppressFirstTime) {
             // 每 2 s 一拍，这里不能每拍都刷一行日志；同一次掉线只记一次就够了。
-            if (suppressNoted.add(key)) {
-                Diag.log(TAG, "暂不重开：${labelOf(window)}（前景是别的应用，先不抢回来）")
-            }
-            return
+            Diag.log(TAG, "暂不重开：$label（前景是别的应用，先不抢回来）")
         }
-        val tries = relaunchTries[key] ?: 0
-        val sinceLast = System.currentTimeMillis() - (lastRelaunchAt[key] ?: 0L)
-        if (!DropPolicy.mayRelaunchNow(misses, tries, sinceLast)) return
+        val attempt = decision.relaunchTry ?: return
         val component = window.component ?: return
-        relaunchTries[key] = tries + 1
-        lastRelaunchAt[key] = System.currentTimeMillis()
-        Diag.log(TAG, "重开第 ${tries + 1} 次：${labelOf(window)}（组件 ${component}）")
+        Diag.log(TAG, "重开第 $attempt 次：$label（组件 $component）")
         // 先结束残进程再冷启动：任务没了但进程还活着时，"am start" 会起不来（见 forceStop 注释）
         FreeformController.forceStop(window.packageName, window.userId)
         // force-stop 是异步的：紧接着就 am start 会撞上"正在停止"，启动被系统直接丢掉
@@ -729,12 +722,7 @@ class WorkbenchController(context: Context) {
 
     /** 这一拍找到了：清掉记账；真的从「掉线」回来时还要通知界面。 */
     private fun notePresent(window: LiveWindow) {
-        val key = keyOf(window)
-        missTicks.remove(key)
-        relaunchTries.remove(key)
-        lastRelaunchAt.remove(key)
-        suppressNoted.remove(key)
-        if (lostWindows.remove(key) != null) {
+        if (drops.onPresent(keyOf(window))) {
             Diag.log(TAG, "回来了：${labelOf(window)}")
             publishLost()
         }
@@ -754,20 +742,14 @@ class WorkbenchController(context: Context) {
     }
 
     private fun publishLost() {
-        val snapshot = lostWindows.values.toList()
-        update { it.copy(dropped = snapshot) }
+        update { it.copy(dropped = drops.lostLabels()) }
     }
 
     /** 收工/服务销毁时把掉线记账清干净，下次开工从零算。 */
     private fun clearDropState() {
-        missTicks.clear()
-        relaunchTries.clear()
-        lastRelaunchAt.clear()
-        suppressNoted.clear()
-        if (lostWindows.isNotEmpty()) {
-            lostWindows.clear()
-            update { it.copy(dropped = emptyList()) }
-        }
+        val had = drops.hasLost()
+        drops.clear()
+        if (had) update { it.copy(dropped = emptyList()) }
     }
 
     // ------------------------------------------------------------------ 开工
