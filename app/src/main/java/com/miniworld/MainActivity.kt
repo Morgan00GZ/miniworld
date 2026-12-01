@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val store = SceneStore(this)
-        val catalog = AppCatalog(this)
+        val catalog = AppCatalog.get(this)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {

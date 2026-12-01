@@ -72,6 +72,11 @@ object PocketClient {
     @Volatile
     private var initialized = false
 
+    /**
+     * 绑定等待用的闩。**必须 @Volatile**：worker 线程写、主线程（`onServiceConnected`）读，
+     * 没有这个修饰就没有 happens-before，主线程可能看到 null → 不 countDown → worker 白等满 10 秒。
+     */
+    @Volatile
     private var connecting: CountDownLatch? = null
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
 
@@ -174,6 +179,9 @@ object PocketClient {
     }
 
     private fun disable(): Pair<Boolean, String> {
+        // 先落状态再拆服务：`shutdown()` 会让服务进程退出并触发 onServiceDisconnected，
+        // 那时如果 armed 还是 true，用户会收到一条"Shizuku 服务已断开"——其实是自己点的关闭。
+        armed = false
         val service = remote
         if (service != null) {
             runCatching { service.release() }

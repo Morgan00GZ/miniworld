@@ -77,7 +77,7 @@ class WorkbenchController(context: Context) {
     )
 
     private val appContext = context.applicationContext
-    private val catalog = AppCatalog(appContext)
+    private val catalog = AppCatalog.get(appContext)
     private val store = SceneStore(appContext)
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "workbench-worker").apply { isDaemon = true }
@@ -102,8 +102,20 @@ class WorkbenchController(context: Context) {
     fun setPocketArmed(armed: Boolean) {
         if (state.pocketArmed == armed) return
         update { it.copy(pocketArmed = armed) }
+        // 倒置熄屏开/关时，显示状态监听跟着进出（它是唯一能感知接近锁关屏的信号）。
+        syncDisplayListener()
     }
 
+    /**
+     * 状态更新。**必须同步**：调用方来自 worker 线程（开工/收工/校正）、主线程（PocketClient 的
+     * `setPocketArmed` 回调）以及 `submit` 的异常分支，而 `transform(state)` 是读-改-写。
+     *
+     * 不加锁的后果不是"界面数字偶尔不对"，而是会丢 `pocketArmed`：开工那几秒 worker 连续 update，
+     * 若此时 `setArmed(true)` 的回调刚好插进来，后写的一方会用旧值覆盖 —— 锁已经在 shell 手里，
+     * 状态却说是 false，于是熄屏后 `pocketScreenOff()` 返回 false、**不暂停掉线判定**，
+     * 最迟一分钟就把正在挂的游戏 force-stop 掉（1.4 的坑 3 正是要防这件事）。
+     */
+    @Synchronized
     private fun update(transform: (State) -> State) {
         val next = transform(state)
         state = next
@@ -157,12 +169,21 @@ class WorkbenchController(context: Context) {
      */
     private fun handBackStolenFocus(dump: String): Boolean {
         // 六条前置条件在 ReconcilePolicy.shouldHandBackFocus（纯函数、有单测），这里只做"取素材 + 生效"。
-        // 与搬走前唯一的差别：快照改成在判定前解析（它是纯解析、无副作用），
-        // 代价是横屏时多扫一遍文本，换来"判据只有一处"。
+        //
+        // 下面这三条"廉价早退"与纯函数的前三条一字不差，放在这里**只为省掉一次全文扫描**：
+        // 焦点快照要对 10 万字符做正则，而横屏、手动浮出、场景为空这三种情况下我们本来就什么都不做。
+        // 判据仍然只有 shouldHandBackFocus 一处（它会把这三条再判一遍，重复但无副作用）。
+        if (state.manualOverlay != null) return false
+        if (appContext.resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        ) {
+            return false
+        }
         val managed = (
             state.windows.map { it.packageName } +
                 (state.scene?.slots?.map { it.packageName } ?: emptyList())
             ).toSet()
+        if (managed.isEmpty()) return false
         val snap = TaskInspector.focusSnapshot(dump)
         val now = System.currentTimeMillis()
         val shouldHandBack = ReconcilePolicy.shouldHandBackFocus(
@@ -196,6 +217,10 @@ class WorkbenchController(context: Context) {
 
     @Volatile
     private var screenReceiverRegistered = false
+
+    /** 显示状态监听当前是否注册着（只有倒置熄屏期间才需要，见 [syncDisplayListener]）。 */
+    @Volatile
+    private var displayListenerRegistered = false
 
     /** 上一次真正跳过拍的时刻：漏拍巡检拿它和现在比。 */
     @Volatile
@@ -258,6 +283,31 @@ class WorkbenchController(context: Context) {
     }
 
     /**
+     * 显示状态监听**按需注册**：只有「倒置熄屏」武装中才需要它。
+     *
+     * 普通场景为什么不需要：电源键亮灭屏系统会发 `ACTION_SCREEN_ON/OFF`，广播已经覆盖。
+     * 而 `onDisplayChanged` 在自动亮度、刷新率 60↔120 切换、HDR 切换时**都会**触发，
+     * 每次回调都要查一次 `Display.state`（一次 binder）——挂机时不注册，就少一条
+     * "跟着系统一起醒"的路径。判据与节拍一点没动。
+     *
+     * 倒置熄屏为什么必须有它：接近锁关屏不是电源键睡眠，系统**不发**广播，
+     * 只有 DisplayManager 会回调。这是 1.4 的真机结论，不能因为省电被一起去掉。
+     */
+    @Synchronized
+    private fun syncDisplayListener() {
+        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        val want = state.pocketArmed && screenReceiverRegistered
+        if (want == displayListenerRegistered) return
+        runCatching {
+            if (want) dm.registerDisplayListener(displayListener, null)
+            else dm.unregisterDisplayListener(displayListener)
+        }.onFailure {
+            Diag.log(TAG, "显示监听${if (want) "注册" else "注销"}失败：${it.message}")
+        }
+        displayListenerRegistered = want
+    }
+
+    /**
      * 开工后启动看门狗：注册亮灭屏广播（幂等）+ 排第一拍。
      *
      * @param firstDelayMs 首拍延迟。开工补课刚跑完时要传 [TickPolicy.TICK_MS]：
@@ -276,11 +326,9 @@ class WorkbenchController(context: Context) {
                 },
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
-            runCatching {
-                (appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
-                    ?.registerDisplayListener(displayListener, null)
-            }.onFailure { Diag.log(TAG, "注册显示监听失败：${it.message}") }
             screenReceiverRegistered = true
+            // 显示监听按需注册（只有倒置熄屏才需要），见 syncDisplayListener 的注释。
+            syncDisplayListener()
         }
         lastHeartbeatAt = System.currentTimeMillis()
         lastTickAt = lastHeartbeatAt
@@ -332,12 +380,14 @@ class WorkbenchController(context: Context) {
         lastTickAt = System.currentTimeMillis()
         if (screenReceiverRegistered) {
             runCatching { appContext.unregisterReceiver(screenStateReceiver) }
-            runCatching {
-                (appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
-                    ?.unregisterDisplayListener(displayListener)
-            }
             screenReceiverRegistered = false
         }
+        // 收工时无条件摘掉显示监听：pocketArmed 可能还是 true（用户关的是工作台，不是熄屏开关）。
+        runCatching {
+            (appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                ?.unregisterDisplayListener(displayListener)
+        }
+        displayListenerRegistered = false
         Diag.log(TAG, "看门狗停拍：$reason")
     }
 
@@ -441,7 +491,11 @@ class WorkbenchController(context: Context) {
     }
 
     /** 屏幕方向/尺寸变化后立刻校正一次（不等看门狗的下一拍）。 */
-    fun forceReconcile() = submit("旋转后校正") { reconcileBounds() }
+    fun forceReconcile() = submit("旋转后校正") {
+        // 尺寸/系统栏可能变了，缓存的屏幕指标先作废（否则转屏后还按旧尺寸算格子）。
+        com.miniworld.system.ScreenMetrics.invalidate()
+        reconcileBounds()
+    }
 
     private fun reconcileBounds() {
         val current = state
@@ -453,6 +507,9 @@ class WorkbenchController(context: Context) {
         // `dumpsys activity activities`（真机实测约 0.01 s、72 KB，还要经 Shizuku 起一个 sh）。
         // 拿不到就整拍跳过：宁可这一拍什么都不做，也不能把"没查到"当成"任务不见了"。
         val dump = TaskInspector.dumpOrNull() ?: return
+        // 解析一次，下面所有按包名查任务都在这份列表里找。
+        // 以前每个窗口一次 find、末段兜底再一次，每次 find 都把整段文本重新解析一遍。
+        val tasks = TaskInspector.parse(dump)
 
         val available = ScreenMetrics.read(appContext)
             .availableBounds(rightInset = DockView.widthPx(appContext))
@@ -475,7 +532,7 @@ class WorkbenchController(context: Context) {
             val target = targets.getOrElse(index) { targets.last() }
             // 用户手动浮出的那个小窗不要动，否则 6 秒后就被看门狗掰回小点
             if (window.packageName == current.manualOverlay) return@forEachIndexed
-            val task = TaskInspector.find(window.packageName, window.userId, dump)
+            val task = TaskInspector.findIn(tasks, window.packageName, window.userId)
             if (task == null) {
                 // 任务不见了：以前这里静默跳过，界面照样写「运行中」，挂机掉了用户毫不知情。
                 noteMissing(window, dump)
@@ -516,7 +573,7 @@ class WorkbenchController(context: Context) {
         // 所以这里只在"确实看不见"时才补一次兜底。多窗口平铺档位维持原样。
         val singleDot = ordered.size == 1
         ordered.firstOrNull()?.let { main ->
-            TaskInspector.find(main.packageName, main.userId, dump)?.let { task ->
+            TaskInspector.findIn(tasks, main.packageName, main.userId)?.let { task ->
                 if (!ReconcilePolicy.shouldFallbackFocus(singleDot, task.visible)) return@let
                 logFallbackFocus(main, task, dump)
                 FreeformController.focusTask(task.taskId, main.component)
@@ -1100,6 +1157,18 @@ class WorkbenchController(context: Context) {
     }
 
     // ------------------------------------------------------------------ 保活
+
+    /**
+     * Dock 长按：在 worker 上重新施加一次保活（幂等，只加不减）。
+     *
+     * 为什么必须走 worker：所有会碰 shell 的动作都串行在同一个线程上。原来这里是裸
+     * `Thread { ... }.start()`，既会和看门狗那一拍抢 `sh`、也不受 `shutdown()` 管理。
+     */
+    fun reapplyKeepAlive(window: LiveWindow, onDone: (KeepAlive.BatchResult) -> Unit) =
+        submit("重新保活") {
+            val batch = KeepAlive.applyBatch(window.packageName, window.userId, enable = true)
+            main.post { onDone(batch) }
+        }
 
     private fun applyKeepAlive(targets: List<AppTarget>, enable: Boolean): String {
         if (targets.isEmpty()) return "没有可保活的应用"

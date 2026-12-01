@@ -319,6 +319,18 @@ object FreeformController {
      * 把指定任务前置（"一键切换主位"的底层动作）。
      * 优先 `am task focus`，不可用时退到 `--activity-reorder-to-front`。
      */
+    /**
+     * 回退启动的冷却时间。
+     *
+     * 兜底置顶在异常态下是**每拍**调用 `focusTask` 的。`am task focus` 一旦真失败，
+     * 回退那条是 `am start`（把应用整个拉到前台）——不限速就等于每 5 秒拉一次，
+     * 比原来"弹出来"更扰人。正常路径（focus 成功）完全不受这条影响。
+     */
+    private const val FALLBACK_LAUNCH_COOLDOWN_MS = 60_000L
+
+    @Volatile
+    private var lastFallbackLaunchAt = 0L
+
     fun focusTask(taskId: Int, component: String?): Boolean {
         // 注意这里**不按能力探测提前跳过**：Android 17 的 `am help` 里没有 focus 这一行，
         // 但 `am task focus 91` 实测可用（输出 "Setting focus to task 91"）。
@@ -331,6 +343,9 @@ object FreeformController {
         markFocusFailed()
         Log.i(TAG, "am task focus 失败，回退 reorder-to-front：${result.firstLine()}")
         if (component != null) {
+            val now = System.currentTimeMillis()
+            if (now - lastFallbackLaunchAt < FALLBACK_LAUNCH_COOLDOWN_MS) return false
+            lastFallbackLaunchAt = now
             val fallback = ShellRunner.exec(amStart(component, " --activity-reorder-to-front"))
             return !fallback.contains("Error")
         }

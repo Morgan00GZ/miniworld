@@ -18,11 +18,13 @@ import com.miniworld.shizuku.ShizukuGateway
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        com.miniworld.system.Diag.log("BootReceiver", "收到广播 action=" + intent.action)
+        // 先校验 action 再写日志：这个 receiver 必须是 exported（BOOT_COMPLETED 的硬要求），
+        // 任何应用都能发显式 intent 触发它；先写日志等于给外部留了个刷 diag.log 的入口。
         val action = intent.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
             return
         }
+        com.miniworld.system.Diag.log("BootReceiver", "收到广播 action=$action")
 
         Log.i(TAG, "收到 $action，刷新 Shizuku 状态")
         ShizukuGateway.refresh(context.applicationContext as? android.app.Application)

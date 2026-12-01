@@ -38,6 +38,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.miniworld.apps.AppCatalog
 import com.miniworld.data.SceneStore
 import com.miniworld.model.Slot
@@ -97,18 +100,26 @@ fun WorkbenchRoot(activity: Activity, store: SceneStore, catalog: AppCatalog) {
         options = loadOptions(catalog)
     }
 
-    // 轮询：运行状态与两项系统权限（从设置页回来后能自动刷新）
-    LaunchedEffect(Unit) {
-        while (true) {
-            // 只有主界面在前台时才刷新，避免无谓的功耗；2 秒一次足够
-            if (activity.hasWindowFocus()) {
-                val snapshot = WorkbenchService.controllerOrNull()?.currentState()
-                running = snapshot?.running == true
-                dropped = snapshot?.dropped ?: emptyList()
-                overlayOk = Settings.canDrawOverlays(activity)
-                notifyOk = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+    // 轮询：运行状态与两项系统权限（从设置页回来后能自动刷新）。
+    //
+    // 必须绑生命周期：点「启动」后本页会 `moveTaskToBack`，Activity 只是 stop 而不是销毁，
+    // 协程如果一直转到 Composition 被回收，就会在挂机全程每 2 秒醒一次做无用功。
+    // `repeatOnLifecycle(RESUMED)` 在页面不可见时直接挂起循环，回来再继续 —— 判据和刷新内容都不变。
+    val lifecycleOwner = activity as? LifecycleOwner
+    LaunchedEffect(lifecycleOwner) {
+        val owner = lifecycleOwner ?: return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                // 只有主界面在前台时才刷新，避免无谓的功耗；2 秒一次足够
+                if (activity.hasWindowFocus()) {
+                    val snapshot = WorkbenchService.controllerOrNull()?.currentState()
+                    running = snapshot?.running == true
+                    dropped = snapshot?.dropped ?: emptyList()
+                    overlayOk = Settings.canDrawOverlays(activity)
+                    notifyOk = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+                }
+                delay(2000)
             }
-            delay(2000)
         }
     }
 

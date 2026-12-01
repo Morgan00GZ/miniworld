@@ -77,7 +77,7 @@ class WorkbenchService : Service(), DockView.Listener {
 
     private lateinit var store: SceneStore
     private lateinit var windowManager: WindowManager
-    private val catalog by lazy { AppCatalog(this) }
+    private val catalog by lazy { AppCatalog.get(this) }
     private val main = Handler(Looper.getMainLooper())
 
     private var dockView: DockView? = null
@@ -181,6 +181,8 @@ class WorkbenchService : Service(), DockView.Listener {
      */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        // 转屏 / 分屏 / 折叠态切换：屏幕指标与系统栏都可能变，缓存的先作废。
+        com.miniworld.system.ScreenMetrics.invalidate()
         controller.forceReconcile()
     }
 
@@ -299,15 +301,14 @@ class WorkbenchService : Service(), DockView.Listener {
      */
     override fun onSlotLongPress(slotIndex: Int) {
         val window = controller.currentState().windows.firstOrNull { it.slotIndex == slotIndex } ?: return
-        val pkg = window.packageName
-        val who = "$pkg${if (window.userId == 0) "" else "（分身）"}"
-        Thread {
-            val batch = KeepAlive.applyBatch(pkg, window.userId, enable = true)
+        val who = "${window.packageName}${if (window.userId == 0) "" else "（分身）"}"
+        // 交给编排器的 worker：所有碰 shell 的动作串行，不另起裸线程（原来这里会和看门狗抢 sh）
+        controller.reapplyKeepAlive(window) { batch ->
             toast(
                 if (batch.ok) "$who 已重新保活"
                 else "$who 保活有 ${batch.failed.size} 项没成功，去主页「自检」里看"
             )
-        }.start()
+        }
     }
 
 

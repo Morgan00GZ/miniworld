@@ -130,6 +130,17 @@ object TaskInspector {
     fun find(packageName: String, userId: Int, dump: String = dump()): TaskInfo? =
         parse(dump).firstOrNull { it.packageName == packageName && it.userId == userId }
 
+    /**
+     * 在**已经解析好**的列表里找任务。
+     *
+     * 看门狗一拍要按包名查好几次（每个窗口一次 + 末段兜底一次）。以前每次都走 [find]，
+     * 等于把同一份 10 万字符的文本重新解析一遍 —— 实测一份 dump 每拍被解析 3 次
+     * （两次 find + 一次 [focusSnapshot] 的全文扫描）。这里让调用方只解析一次再查，
+     * 判据一字不改，只是不再重复劳动。
+     */
+    fun findIn(tasks: List<TaskInfo>, packageName: String, userId: Int): TaskInfo? =
+        tasks.firstOrNull { it.packageName == packageName && it.userId == userId }
+
     fun parse(dump: String): List<TaskInfo> {
         if (dump.isBlank()) return emptyList()
         // 计时只服务「自检」面板：这段是纯 CPU 工作，过去一个数字都没有，
