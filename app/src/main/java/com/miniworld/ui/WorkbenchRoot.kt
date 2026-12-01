@@ -44,6 +44,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.miniworld.apps.AppCatalog
 import com.miniworld.data.SceneStore
 import com.miniworld.model.Slot
+import com.miniworld.model.Uptime
 import com.miniworld.pocket.PocketClient
 import com.miniworld.service.WorkbenchService
 import com.miniworld.shizuku.ShizukuGateway
@@ -77,6 +78,10 @@ fun WorkbenchRoot(activity: Activity, store: SceneStore, catalog: AppCatalog) {
     var pickerOpen by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
     var dropped by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 本次挂机统计：起点 + 掉线/重开次数。开工时由编排器重置，收工后不显示。
+    var sessionStartedAt by remember { mutableStateOf(0L) }
+    var dropCount by remember { mutableStateOf(0) }
+    var relaunchCount by remember { mutableStateOf(0) }
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(activity)) }
     var notifyOk by remember { mutableStateOf(NotificationManagerCompat.from(activity).areNotificationsEnabled()) }
     // 自检面板：默认收起，点开才跑命令（里面有几条 shell 查询，不该每次进主页都跑）
@@ -117,6 +122,9 @@ fun WorkbenchRoot(activity: Activity, store: SceneStore, catalog: AppCatalog) {
                     val snapshot = WorkbenchService.controllerOrNull()?.currentState()
                     running = snapshot?.running == true
                     dropped = snapshot?.dropped ?: emptyList()
+                    sessionStartedAt = snapshot?.sessionStartedAt ?: 0L
+                    dropCount = snapshot?.dropCount ?: 0
+                    relaunchCount = snapshot?.relaunchCount ?: 0
                     overlayOk = Settings.canDrawOverlays(activity)
                     notifyOk = NotificationManagerCompat.from(activity).areNotificationsEnabled()
                 }
@@ -182,6 +190,18 @@ fun WorkbenchRoot(activity: Activity, store: SceneStore, catalog: AppCatalog) {
                 else -> MaterialTheme.colorScheme.primary
             }
         )
+
+        // 挂机统计：这一趟挂了多久、掉过几次、自己救回来几次。
+        // 只有时长没有次数时也能回答"它是不是一直稳着"；次数为零就干脆不写，避免满屏都是 0。
+        if (running && sessionStartedAt > 0L) {
+            val stats = buildString {
+                append("已挂 ").append(Uptime.format(System.currentTimeMillis() - sessionStartedAt))
+                if (dropCount > 0) append(" · 掉线 ").append(dropCount).append(" 次")
+                if (relaunchCount > 0) append(" · 重开 ").append(relaunchCount).append(" 次")
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(stats, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
 
         Spacer(Modifier.height(24.dp))
         ActionButton(

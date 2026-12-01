@@ -216,7 +216,7 @@ ShellRunner.exec("am stack remove $id")                        // 摘掉后台�
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Windows 上本机 `tools/` 里有 `build-apk.bat` 与 `setup-build-env.ps1` 可一键跑完上面两步 —— 但 **`tools/` 不在仓库里**（见 §11），clone 下来需要自己写或按上面的命令手敲。单测共 **119 个用例 / 13 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
+Windows 上本机 `tools/` 里有 `build-apk.bat` 与 `setup-build-env.ps1` 可一键跑完上面两步 —— 但 **`tools/` 不在仓库里**（见 §11），clone 下来需要自己写或按上面的命令手敲。单测共 **125 个用例 / 14 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
 
 跑起来需要三步：
 

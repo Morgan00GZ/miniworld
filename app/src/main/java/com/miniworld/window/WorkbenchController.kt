@@ -74,7 +74,17 @@ class WorkbenchController(context: Context) {
          * 界面拿它把「状态：运行中」改成「已掉线」，常驻通知也拿它写一行提醒 ——
          * 挂机是"放着不管"的用法，掉线不吭声等于白挂。
          */
-        val dropped: List<String> = emptyList()
+        val dropped: List<String> = emptyList(),
+        /**
+         * 本次挂机的起点（毫秒）与两项累计次数：掉过几次、重开过几次。
+         *
+         * 挂机是"放着不管"的用法，用户回来最关心的就是"这一趟稳不稳"。原来只有校正次数，
+         * 而且看完就清零；这三个数配合起来才能回答"挂了 6 小时、掉了 1 次、自己救回来了"。
+         * 开工时重置；收工后不再显示。
+         */
+        val sessionStartedAt: Long = 0L,
+        val dropCount: Int = 0,
+        val relaunchCount: Int = 0
     )
 
     private val appContext = context.applicationContext
@@ -707,7 +717,8 @@ class WorkbenchController(context: Context) {
         )
         if (decision.justLost) {
             Diag.log(TAG, "掉线：$label（连续 ${decision.lostTicks} 拍找不到任务）")
-            publishLost()
+            // 一次同时更新两样：掉线名单（界面与常驻通知都读它）和本次的掉线次数。
+            update { it.copy(dropped = drops.lostLabels(), dropCount = it.dropCount + 1) }
             if (!autoRelaunch) {
                 // 仍然提示：掉线信息会同时进界面与常驻通知，用户回来一眼能看到。
                 Diag.log(TAG, "自动重开已关闭：$label 只提示、不拉起（需要时手动点 Dock 或重新启动）")
@@ -719,6 +730,7 @@ class WorkbenchController(context: Context) {
         }
         val attempt = decision.relaunchTry ?: return
         val component = window.component ?: return
+        update { it.copy(relaunchCount = it.relaunchCount + 1) }
         Diag.log(TAG, "重开第 $attempt 次：$label（组件 $component）")
         // 先结束残进程再冷启动：任务没了但进程还活着时，"am start" 会起不来（见 forceStop 注释）
         FreeformController.forceStop(window.packageName, window.userId)
@@ -829,7 +841,11 @@ class WorkbenchController(context: Context) {
                 message = "正在启动 ${scene.slots.size} 个窗口…",
                 windows = emptyList(),
                 log = emptyList(),
-                keepAliveOn = false
+                keepAliveOn = false,
+                // 本次挂机的统计从零开始：时长从这个时刻算，两项次数清零。
+                sessionStartedAt = System.currentTimeMillis(),
+                dropCount = 0,
+                relaunchCount = 0
             )
         }
 
@@ -994,6 +1010,10 @@ class WorkbenchController(context: Context) {
             }
         }
         val launched = windows.size
+        // 策略链细节以前只进内存的 `State.log`（界面显示完就没了），`diag.log` 里只剩一句
+        // 「看门狗开拍」—— 排查"为什么这个应用没起来"时只能靠界面截图，事后无法回溯。
+        // 开工一次几十行，属于一次性开销，值得落盘。
+        log.forEach { Diag.log(TAG, "开工 · $it") }
         update {
             it.copy(
                 windows = windows,
@@ -1008,7 +1028,9 @@ class WorkbenchController(context: Context) {
         }
 
         // 保活是必需的，不提供开关：开工即把每个挂机应用加进白名单/活跃桶。
-        applyKeepAlive(appTargets(windows, scene.slots), enable = true)
+        // 结果同样落盘 —— "哪一项没成功"以前只在界面上闪一下，事后查不到。
+        val keepAliveResult = applyKeepAlive(appTargets(windows, scene.slots), enable = true)
+        Diag.log(TAG, "保活 · $keepAliveResult")
 
         // 开工后启动窗口看门狗（把跑偏的自由窗口拉回格子；节拍见 TickPolicy）。
         // 首拍用常规节拍而不是 6 秒：补课刚把窗口摆好，再空等 6 秒就是一段没人管的空窗。
@@ -1176,18 +1198,6 @@ class WorkbenchController(context: Context) {
     }
 
     // ------------------------------------------------------------------ 保活
-
-    /**
-     * Dock 长按：在 worker 上重新施加一次保活（幂等，只加不减）。
-     *
-     * 为什么必须走 worker：所有会碰 shell 的动作都串行在同一个线程上。原来这里是裸
-     * `Thread { ... }.start()`，既会和看门狗那一拍抢 `sh`、也不受 `shutdown()` 管理。
-     */
-    fun reapplyKeepAlive(window: LiveWindow, onDone: (KeepAlive.BatchResult) -> Unit) =
-        submit("重新保活") {
-            val batch = KeepAlive.applyBatch(window.packageName, window.userId, enable = true)
-            main.post { onDone(batch) }
-        }
 
     private fun applyKeepAlive(targets: List<AppTarget>, enable: Boolean): String {
         if (targets.isEmpty()) return "没有可保活的应用"

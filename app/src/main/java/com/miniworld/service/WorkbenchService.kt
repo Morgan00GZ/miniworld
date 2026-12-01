@@ -287,29 +287,6 @@ class WorkbenchService : Service(), DockView.Listener {
         controller.onDockTap(slotIndex)
     }
 
-    /**
-     * 长按图标 = **重新施加**一次保活（幂等，只加不减）。
-     *
-     * 旧写法是「不在白名单里就加、已经在就撤」——但开工时已经自动加过了，
-     * 于是实际效果变成「手一抖按住半秒，反而把保活关掉了」，和
-     * 「保活是必需的，不提供开关」自相矛盾（真机反馈确认这一点）。
-     *
-     * 现在只补不减：系统把设置弄丢了可以补回来，但**没有任何操作能把保活弄没**，
-     * 只有「关闭」会撤销。
-     */
-    override fun onSlotLongPress(slotIndex: Int) {
-        val window = controller.currentState().windows.firstOrNull { it.slotIndex == slotIndex } ?: return
-        val who = "${window.packageName}${if (window.userId == 0) "" else "（分身）"}"
-        // 交给编排器的 worker：所有碰 shell 的动作串行，不另起裸线程（原来这里会和看门狗抢 sh）
-        controller.reapplyKeepAlive(window) { batch ->
-            toast(
-                if (batch.ok) "$who 已重新保活"
-                else "$who 保活有 ${batch.failed.size} 项没成功，去主页「自检」里看"
-            )
-        }
-    }
-
-
     override fun onDragBy(dy: Int) {
         val params = dockParams ?: return
         val view = dockView ?: return

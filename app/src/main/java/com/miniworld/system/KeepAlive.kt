@@ -138,7 +138,7 @@ object KeepAlive {
             }
     }
 
-    /** 只读审计，用于 Dock 长按复查与「收工后复查」。按用户号读——分身那份和主机那份是两套状态。 */
+    /** 只读审计：「自检」面板与「收工后复查」都用它。按用户号读——分身那份和主机那份是两套状态。 */
     fun audit(pkg: String, userId: Int): Audit {
         val whitelist = ShellRunner.exec("dumpsys deviceidle whitelist").stdout
         val runAny = ShellRunner.exec("cmd appops get --user $userId $pkg RUN_ANY_IN_BACKGROUND").stdout

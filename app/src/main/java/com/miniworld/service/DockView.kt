@@ -20,7 +20,6 @@ import kotlin.math.abs
  *
  * 交互（全部在一个窄条里完成，不需要新开窗口，因此不会抢焦点）：
  *  - 单击图标：该 App 换到主位（其余按预设重排，**不重启应用**）
- *  - 长按图标：该 App 加入/移出挂机保活
  *  - 上下拖动空白处：整条 Dock 换位置
  *  - 底部三个按钮：切换布局 / 保活总开关 / 收工
  *
@@ -31,7 +30,6 @@ class DockView(context: Context) : View(context) {
 
     interface Listener {
         fun onSlotTap(slotIndex: Int)
-        fun onSlotLongPress(slotIndex: Int)
         fun onHome()
         fun onDragBy(dy: Int)
         fun onDragFinished()
@@ -89,18 +87,9 @@ class DockView(context: Context) : View(context) {
     private var entries: List<Entry> = emptyList()
     private var primarySlot = 0
 
-    private var pressedSlot: Int? = null
-    private var longPressFired = false
     private var dragging = false
     private var downY = 0f
     private var lastY = 0f
-
-    private val longPressRunnable = Runnable {
-        val slot = pressedSlot ?: return@Runnable
-        longPressFired = true
-        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-        listener?.onSlotLongPress(slot)
-    }
 
     fun update(entries: List<Entry>, primarySlot: Int) {
         this.entries = entries
@@ -202,18 +191,12 @@ class DockView(context: Context) : View(context) {
                 downY = event.y
                 lastY = event.y
                 dragging = false
-                longPressFired = false
-                pressedSlot = hitSlot(event.x, event.y)
-                if (pressedSlot != null) {
-                    handler.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
-                }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (!dragging && abs(event.y - downY) > touchSlop) {
                     dragging = true
-                    handler.removeCallbacks(longPressRunnable)
                 }
                 if (dragging) {
                     listener?.onDragBy((event.y - lastY).toInt())
@@ -223,10 +206,9 @@ class DockView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP -> {
-                handler.removeCallbacks(longPressRunnable)
                 if (dragging) {
                     listener?.onDragFinished()
-                } else if (!longPressFired) {
+                } else {
                     val index = hitSlot(event.x, event.y)
                     if (index != null) {
                         val entry = entries.getOrNull(index)
@@ -240,14 +222,11 @@ class DockView(context: Context) : View(context) {
                         }
                     }
                 }
-                pressedSlot = null
                 handler.postDelayed(idleRunnable, idleDelayMs)
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                handler.removeCallbacks(longPressRunnable)
-                pressedSlot = null
                 dragging = false
                 handler.postDelayed(idleRunnable, idleDelayMs)
                 return true
