@@ -87,7 +87,7 @@
 | 能力 | 实际用的东西 | 为什么必须有 |
 |---|---|---|
 | 自由窗口 | `am start --windowingMode 5`、`am task resize <id> l t r b` | 唯一能在本机跑通的「小窗保活」路径（本机 `am start --bounds` 不支持） |
-| 任务 / 窗口状态 | 解析 `dumpsys activity activities` 的 `* Task{...}` 行 | 取窗口矩形、`visible`、`visibleRequested`、`mode=freeform`、`U=0/999`；判断窗口是否被系统搬走 |
+| 任务 / 窗口状态 | **1.43 起优先走隐藏 API**（`IActivityTaskManager`，一次 Binder 约 0.7 ms）；不可用时解析 `dumpsys activity activities` 的 `* Task{...}` 行 | 取窗口矩形、`visible`、`visibleRequested`、`mode=freeform`、`U=0/999`；判断窗口是否被系统搬走 |
 | shell 执行通道 | **Shizuku**：`Shizuku.newProcess("sh","-c",cmd)`（uid 2000） | 上面这些 `am` / `cmd` / `dumpsys` 都要 shell 权限；Shizuku 提供「一次授权、无需 root」的通道 |
 | 悬浮 Dock | `SYSTEM_ALERT_WINDOW` + 前台服务（`specialUse`） | 常驻一条可点的悬浮图标条；同时让编排服务不被回收 |
 | 屏幕开关 | `ACTION_SCREEN_ON` / `ACTION_SCREEN_OFF` + `DisplayManager` 的 `Display.STATE_ON`（**动态注册 + `registerDisplayListener`，都不需要权限**） | 熄屏降频、亮屏恢复 2 s 节拍。1.4 起改看 `Display` 状态：倒置熄屏下屏幕已关，但 `PowerManager.isInteractive` 仍是 `true` |
@@ -123,7 +123,7 @@
 |---|---|---|---|
 | 隐形小点位置 | 真实屏幕右下再外移 `+16 / +34` px | `app/.../window/WorkbenchController.kt:775`（`DOT_OUT_X/Y` 在 `:896-897`） | 让**小点 + 系统给自由窗口画的装饰**一起落到屏幕外；留 16/34 px 余量，装饰才不外露 |
 | 小点尺寸 | 2×2 px | 同上 | 只要窗口「可见」即可保活，占用越小越好 |
-| 看门狗节拍 | 亮屏快档 2 s / 空闲 5 s / 熄屏 20 s | `app/.../window/TickPolicy.kt:16,19` | 每拍要起一个 `sh` 跑一条 `dumpsys`（实测约 70 ms、108 KB）；熄屏时用户不看屏幕，降到 20 s；熄屏兜底最长也就晚 20 s。**空闲 5 s**（1.2 起）：动过窗口后 10 秒内仍用 2 s 快档（窗口要「先小后大」两步才落位，确认必须跟得上），之后没动静就降到 5 s——只多晚 3 秒发现跑偏，文本量少 60% |
+| 看门狗节拍 | 亮屏快档 2 s / 空闲 5 s / 熄屏 20 s | `app/.../window/TickPolicy.kt:16,19` | 取一拍状态的开销取决于通道：**隐藏 API 约 0.7 ms**（1.43 起，`PocketService` 已连接时）；否则要起一个 `sh` 跑一条 `dumpsys`（实测约 70 ms、108 KB）。熄屏时用户不看屏幕，降到 20 s；熄屏兜底最长也就晚 20 s。**空闲 5 s**（1.2 起）：动过窗口后 10 秒内仍用 2 s 快档（窗口要「先小后大」两步才落位，确认必须跟得上），之后没动静就降到 5 s——只多晚 3 秒发现跑偏，文本量少 60% |
 | 动过窗口后的快档保持 | 10 s | `TickPolicy.kt:26` | `resize` 在本机要「先小后大」两步才落位，确认必须跟得上 |
 | 开工首拍延迟 | 2 s（1.2 起；更早是 6 s） | `TickPolicy.kt:29` | 启动后的收拾工作交给补课循环，看门狗不必再干等；真机开工 5.34 → 3.31 s |
 | 心跳日志间隔 | 5 min（按时间算，不按拍数） | `TickPolicy.kt:32` | 两种节拍下都是 5 分钟一条，日志好读 |
@@ -216,7 +216,7 @@ ShellRunner.exec("am stack remove $id")                        // 摘掉后台�
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Windows 上本机 `tools/` 里有 `build-apk.bat` 与 `setup-build-env.ps1` 可一键跑完上面两步 —— 但 **`tools/` 不在仓库里**（见 §11），clone 下来需要自己写或按上面的命令手敲。单测共 **98 个用例 / 11 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
+Windows 上本机 `tools/` 里有 `build-apk.bat` 与 `setup-build-env.ps1` 可一键跑完上面两步 —— 但 **`tools/` 不在仓库里**（见 §11），clone 下来需要自己写或按上面的命令手敲。单测共 **119 个用例 / 13 个纯 JVM 测试文件**（按 `model` / `window` / `system` 三组分布，含真机 `dumpsys` 夹具 `TaskInspectorFixtureTest`），不需要设备。
 
 跑起来需要三步：
 

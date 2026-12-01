@@ -53,7 +53,15 @@ object Diag {
         runCatching { synchronized(lock) { file.appendText(line) } }
     }
 
-    // SimpleDateFormat 不是线程安全的，而日志会从多个线程写；每次新建一个最省心。
-    private fun stamp(): String =
-        SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+    /**
+     * 时间戳格式化器。
+     *
+     * `SimpleDateFormat` 不是线程安全的，但每次 `new` 一个要解析一遍 pattern（几十微秒）。
+     * 折中：**每线程一个**（ThreadLocal）—— 日志只从少数几个线程写，这样既不共享也不重复构造。
+     */
+    private val stampFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+    }
+
+    private fun stamp(): String = stampFormat.get()!!.format(Date())
 }

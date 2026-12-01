@@ -535,8 +535,12 @@ class WorkbenchController(context: Context) {
         var moved = false
         ordered.forEachIndexed { index, window ->
             val target = targets.getOrElse(index) { targets.last() }
-            // 用户手动浮出的那个小窗不要动，否则 6 秒后就被看门狗掰回小点
-            if (window.packageName == current.manualOverlay) return@forEachIndexed
+            val isManualOverlay = window.packageName == current.manualOverlay
+
+            // 浮出态**也要记账**：原来的写法在这里直接 `return@forEachIndexed`，
+            // 于是用户手动浮出后，那个应用就从看门狗的视野里彻底消失 —— 游戏真被杀掉时
+            // 既不会记「掉线」、也不会自动重开，界面上还一直写着「运行中」。
+            // 现在拆成两步：先判在不在（记账），再决定要不要动几何（浮出态不动）。
             val task = TaskInspector.findIn(tasks, window.packageName, window.userId)
             if (task == null) {
                 // 任务不见了：以前这里静默跳过，界面照样写「运行中」，挂机掉了用户毫不知情。
@@ -544,6 +548,10 @@ class WorkbenchController(context: Context) {
                 return@forEachIndexed
             }
             notePresent(window)
+
+            // 用户手动浮出的那个小窗不要动几何，否则 6 秒后就被看门狗掰回小点。
+            if (isManualOverlay) return@forEachIndexed
+
             // 只掰还在自由窗口里的任务（全屏任务刻意不掰，理由见 ReconcilePolicy.shouldResize）。
             if (!ReconcilePolicy.shouldResize(task.isFreeform, task.bounds, target)) return@forEachIndexed
             // 和弹出时一样走"先小后大"两步：单次 resize 在转屏之后经常不生效，

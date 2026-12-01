@@ -113,8 +113,10 @@ object ShellRunner {
 
         val out = StringBuilder()
         val err = StringBuilder()
-        val tOut = Thread { runCatching { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } } }
-        val tErr = Thread { runCatching { process.errorStream.bufferedReader().forEachLine { err.appendLine(it) } } }
+        // 一次性读到底，不按行读：`dumpsys` 的输出约 1500 行，`forEachLine` 会做 1500 次
+        // readLine + 1500 次 appendLine；`readText` 内部按字符块读，调用次数少一个量级。
+        val tOut = Thread { runCatching { out.append(process.inputStream.bufferedReader().readText()) } }
+        val tErr = Thread { runCatching { err.append(process.errorStream.bufferedReader().readText()) } }
         tOut.isDaemon = true
         tErr.isDaemon = true
         tOut.start()
