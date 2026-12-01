@@ -236,7 +236,7 @@ adb shell 'am task resize <id> 0 0 100 100'    # 真跑一次，看是成功还�
 adb shell dumpsys activity activities | head -40   # 确认能读到 * Task{...} 与 bounds
 ```
 
-`tools/probe-hyperos.ps1`（Windows）/ `tools/probe-hyperos.sh` 会把这一圈探测跑完。
+`tools/archive/probe-hyperos.ps1`（Windows）/ `tools/archive/probe-hyperos.sh` 会把这一圈探测跑完。
 
 **第 1 步：只改这些常量**（一次改一个，改完跑 `./gradlew testDebugUnitTest`）
 
@@ -317,12 +317,12 @@ tools/                              # 构建、探测、验证、发布脚本—
 
 | 文件 | 用途 |
 |---|---|
-| `tools/probe-hyperos.ps1` / `.sh` | 一次性探测本机 `am` 命令面与窗口能力 |
-| `tools/verify-layout.py` / `verify-taskinspector.py` / `verify-probe-sh.py` | 离线核对纯函数输出与 `dumpsys` 解析 |
+| `tools/archive/probe-hyperos.ps1` / `.sh` | 一次性探测本机 `am` 命令面与窗口能力（已归档，见 `tools/archive/`） |
+| `tools/archive/verify-layout.py` / `verify-taskinspector.py` / `verify-probe-sh.py` | 离线核对纯函数输出与 `dumpsys` 解析（已归档） |
 | `tools/build-apk.bat` / `setup-build-env.ps1` | Windows 上开箱构建 |
 | `tools/release.ps1` / `.cmd` | 一把跑完：版本号 → 编译+单测 → 装机核对 → 快照 → commit → tag |
-| `tools/release-gh.ps1` / `.cmd` | 发 GitHub Release：说明自动取 `docs/版本记录.md` 对应小节，附件取快照里的 APK（`-DryRun` 只看不发，`-Force` 覆盖已发的） |
-| `tools/Push-To-GitHub.cmd` | 双击推送：先显示改了什么、要上传哪些提交，**等你按一下回车**，然后才执行 `git add -A` → `git commit` → `git push origin main --tags`（只推一次，失败就停下说明原因，不重试） |
+| `tools/release-gh.ps1` | 发 GitHub Release：说明自动取 `docs/版本记录.md` 对应小节，附件取快照里的 APK（`-DryRun` 只看不发，`-Force` 覆盖已发的） |
+| `tools/Push-To-GitHub.cmd` | 双击推送：先显示改了什么、要上传哪些提交，**等你按一下回车**，然后才执行 `git add -A` → `git commit` → `git push origin main`，**再单独推你指定的那个 tag**（不指定就只推分支，`--tags` 永远不用；只推一次，失败就停下说明原因，不重试） |
 | `tools/Release-To-GitHub.cmd` | 双击发版：问你要发哪个版本（空 = 最新 tag），**等你确认**，然后创建一个 Release 并上传该版本的 APK（同样只做一次，不重试；已发过的版本会停下提示，加 `-Force` 才会覆盖） |
 | `tools/doc-sync.ps1` / `.cmd` | 按锚点表批量改文档（`路径 \|\|\| 原文 \|\|\| 新文`，支持 `-Check` 只报不改） |
 
