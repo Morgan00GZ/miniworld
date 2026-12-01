@@ -686,13 +686,16 @@ class WorkbenchController(context: Context) {
 
         val key = keyOf(window)
         val label = labelOf(window)
+        // 关掉自动重开时传 canRelaunch=false：这样 DropTracker 连"重开次数"都不消耗，
+        // 用户中途再打开开关，计数仍然从零开始（否则会被白白用光两次额度）。
+        val autoRelaunch = store.autoRelaunch()
         // 记账全部交给 DropTracker（连续拍数、重开次数、冷却、已提醒集合）。
         // busyElsewhere 用 lambda 传入：它要解析 dump，而前两拍还没判定掉线，不该白算。
         val decision = drops.onMissing(
             key = key,
             label = label,
             now = System.currentTimeMillis(),
-            canRelaunch = window.component != null,
+            canRelaunch = window.component != null && autoRelaunch,
             busyElsewhere = {
                 // 只有在"已经判丢、准备动手"这一刻才需要知道用户是不是在用别的应用。
                 // 隐藏通道没有原文，就补一次 dumpsys —— 它几秒才走到一次，值得。
@@ -705,6 +708,10 @@ class WorkbenchController(context: Context) {
         if (decision.justLost) {
             Diag.log(TAG, "掉线：$label（连续 ${decision.lostTicks} 拍找不到任务）")
             publishLost()
+            if (!autoRelaunch) {
+                // 仍然提示：掉线信息会同时进界面与常驻通知，用户回来一眼能看到。
+                Diag.log(TAG, "自动重开已关闭：$label 只提示、不拉起（需要时手动点 Dock 或重新启动）")
+            }
         }
         if (decision.suppressFirstTime) {
             // 每 2 s 一拍，这里不能每拍都刷一行日志；同一次掉线只记一次就够了。

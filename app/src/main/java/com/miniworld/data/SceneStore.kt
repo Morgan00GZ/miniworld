@@ -84,6 +84,23 @@ class SceneStore(context: Context) {
         prefs.edit().putBoolean(KEY_INVERT, on).apply()
     }
 
+    /**
+     * 掉线后是否自动把应用重新拉起来。默认 **开**。
+     *
+     * 默认开：挂机的典型用法是"放着不管"，死了不吭声等于白挂。
+     * 但不是每个游戏都能直接续跑——需要重新登录的那类，自动重开只是反复弹出登录界面，
+     * 人不在时更没意义。所以给一个开关：关掉后**仍然**记「已掉线」并在界面与常驻通知里提示，
+     * 只是不再执行 `force-stop + am start`。
+     *
+     * 注意它只控制"重开"这一个动作，与保活（白名单 / 待机桶 / appops，见 KeepAlive）
+     * 没有任何关系：关掉它，进程照样不被冻结。
+     */
+    fun autoRelaunch(): Boolean = prefs.getBoolean(KEY_AUTO_RELAUNCH, true)
+
+    fun setAutoRelaunch(on: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RELAUNCH, on).apply()
+    }
+
     fun workingStrategy(): String? = prefs.getString(KEY_STRATEGY, null)
 
     fun setWorkingStrategy(strategy: String?) {
@@ -152,5 +169,6 @@ class SceneStore(context: Context) {
         const val KEY_ACTIVE = "active_scene"
         const val KEY_STRATEGY = "working_strategy"
         const val KEY_INVERT = "invert_screen_off"
+        const val KEY_AUTO_RELAUNCH = "auto_relaunch"
     }
 }

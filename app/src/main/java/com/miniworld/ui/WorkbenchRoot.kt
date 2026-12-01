@@ -89,6 +89,8 @@ fun WorkbenchRoot(activity: Activity, store: SceneStore, catalog: AppCatalog) {
     // 倒置熄屏：invertWanted 是「用户想要」（落盘），pocket.armed 是「锁真的在手里」。
     // 两个必须分开显示——Shizuku 掉线或 UserService 被杀时锁会没，但用户的意愿还在。
     var invertWanted by remember { mutableStateOf(store.invertScreenOff()) }
+    // 掉线后是否自动拉起应用（落盘）。默认开；关掉后仍会在状态与通知里提示「已掉线」。
+    var autoRelaunchWanted by remember { mutableStateOf(store.autoRelaunch()) }
     val pocket by PocketClient.state.collectAsState()
     val scope = rememberCoroutineScope()
     val shizuku by ShizukuGateway.state.collectAsState()
@@ -230,6 +232,22 @@ fun WorkbenchRoot(activity: Activity, store: SceneStore, catalog: AppCatalog) {
                         if (!ok) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
                     }
                 }
+            }
+        )
+
+        Spacer(Modifier.height(10.dp))
+        ActionButton(
+            text = "自动重开",
+            active = autoRelaunchWanted,
+            caption = if (autoRelaunchWanted) {
+                "掉线后自动拉起；要重新登录的游戏可以关掉"
+            } else {
+                "掉线只提示，不自动拉起"
+            },
+            onClick = {
+                val next = !autoRelaunchWanted
+                autoRelaunchWanted = next
+                store.setAutoRelaunch(next)
             }
         )
 
